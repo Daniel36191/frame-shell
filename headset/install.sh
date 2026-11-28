@@ -29,6 +29,7 @@ stop_monado() {
 integrate() {
     install -Dm644 -t "$units" "${monado_units[@]/#/$prefix/session/systemd/}" "$prefix/share/frame-shell.service"
     install -Dm644 -t "$units/monado-session-fallback.service.d" "$prefix/session/systemd/not-on-purpose.conf"
+    install -Dm644 "$prefix/session/systemd/steamvr-after-monado.conf" "$units/steamvr.service.d/frame-monado.conf"
     local xdg="$units/steamos-manager.service.d/frame-monado.conf" manager_changed=false
     cmp -s "$prefix/session/steamos-manager-xdg.conf" "$xdg" || manager_changed=true
     install -Dm644 "$prefix/session/steamos-manager-xdg.conf" "$xdg"
@@ -60,8 +61,9 @@ integrate() {
 unintegrate() {
     systemctl --user disable --quiet frame-shell.service 2>/dev/null || true
     rm -f "${monado_units[@]/#/$units/}" "$units/frame-shell.service"
-    rm -rf "$units/monado-session-fallback.service.d" "$units/steamos-manager.service.d/frame-monado.conf"
-    rmdir "$units/steamos-manager.service.d" "$units" "${units%/user}" 2>/dev/null || true
+    rm -rf "$units/monado-session-fallback.service.d" "$units/steamos-manager.service.d/frame-monado.conf" \
+        "$units/steamvr.service.d/frame-monado.conf"
+    rmdir "$units/steamos-manager.service.d" "$units/steamvr.service.d" "$units" "${units%/user}" 2>/dev/null || true
     rm -f "$HOME/.local/share/applications/frame-shell.desktop" "$HOME/.local/share/icons/hicolor/256x256/apps/frame-shell.png"
     if [ "$(readlink "$HOME/.local/bin/wayvrctl")" = "$prefix/bin/wayvrctl" ]; then rm -f "$HOME/.local/bin/wayvrctl"; fi
     systemctl --user daemon-reload
