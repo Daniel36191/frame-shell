@@ -59,6 +59,7 @@ in
       description = "Frame shell PC host (WiVRn server)";
       unitConfig.ConditionUser = "!@system";
       path = lib.optional (cfg.steamPackage != null) cfg.steamPackage;
+      environment.PRESSURE_VESSEL_IMPORT_OPENXR_1_RUNTIMES = "1";
       serviceConfig = {
         ExecStart = "${lib.getExe' cfg.package "wivrn-server"} -f ${configFile}";
         Restart = "on-failure";
@@ -93,6 +94,7 @@ in
       systemPackages = [ cfg.package packages.wayvrctl ];
       # The server's OpenXR runtime manifest, which it makes the active runtime while a headset is connected
       pathsToLink = [ "/share/openxr" ];
+      sessionVariables.PRESSURE_VESSEL_IMPORT_OPENXR_1_RUNTIMES = "1";
     };
   };
 }
