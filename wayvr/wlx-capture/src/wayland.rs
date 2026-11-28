@@ -55,12 +55,14 @@ pub struct WlxOutput {
     pub logical_pos: (i32, i32),
     pub logical_size: (i32, i32),
     pub transform: frame::Transform,
+    scale: i32,
     done: bool,
 }
 
 pub struct WlxClient {
     pub connection: Arc<Connection>,
-    pub xdg_output_mgr: ZxdgOutputManagerV1,
+    /// Missing in sandboxes that hide it (Hyprland's Flatpak clients); wl_output's own events stand in.
+    pub xdg_output_mgr: Option<ZxdgOutputManagerV1>,
     pub maybe_wlr_dmabuf_mgr: Option<ZwlrExportDmabufManagerV1>,
     pub maybe_wlr_screencopy_mgr: Option<ZwlrScreencopyManagerV1>,
     pub maybe_zwp_linux_dmabuf: Option<ZwpLinuxDmabufV1>,
@@ -88,7 +90,8 @@ impl WlxClient {
             connection: Arc::new(connection),
             xdg_output_mgr: globals
                 .bind(&qh, 2..=3, ())
-                .expect(ZxdgOutputManagerV1::interface().name),
+                .inspect_err(|_| log::info!("No xdg-output, using wl_output for output layout"))
+                .ok(),
             wl_seat: globals
                 .bind(&qh, 4..=9, ())
                 .expect(WlSeat::interface().name),
@@ -120,8 +123,9 @@ impl WlxClient {
             self.globals
                 .registry()
                 .bind(name, version, &self.queue_handle, name);
-        self.xdg_output_mgr
-            .get_xdg_output(&wl_output, &self.queue_handle, name);
+        if let Some(mgr) = &self.xdg_output_mgr {
+            mgr.get_xdg_output(&wl_output, &self.queue_handle, name);
+        }
         let output = WlxOutput {
             wl_output,
             id: name,
@@ -132,6 +136,7 @@ impl WlxClient {
             logical_pos: (0, 0),
             logical_size: (0, 0),
             transform: frame::Transform::Normal,
+            scale: 1,
             done: false,
         };
 
@@ -296,6 +301,7 @@ impl Dispatch<WlOutput, u32> for WlxClient {
         _conn: &Connection,
         _qhandle: &QueueHandle<Self>,
     ) {
+        let fallback = state.xdg_output_mgr.is_none();
         match event {
             wl_output::Event::Mode {
                 width,
@@ -325,12 +331,17 @@ impl Dispatch<WlOutput, u32> for WlxClient {
                 }
             }
             wl_output::Event::Geometry {
+                x,
+                y,
                 make,
                 model,
                 transform,
                 ..
             } => {
                 if let Some(output) = state.outputs.get_mut(*data) {
+                    if fallback {
+                        output.logical_pos = (x, y);
+                    }
                     let transform = transform.into_result().unwrap_or(Transform::Normal);
                     let old_transform = output.transform;
                     output.transform = wl_transform_to_frame_transform(transform);
@@ -346,6 +357,40 @@ impl Dispatch<WlOutput, u32> for WlxClient {
                     }
                     output.make = make.into();
                     output.model = model.into();
+                }
+            }
+            wl_output::Event::Name { name } if fallback => {
+                if let Some(output) = state.outputs.get_mut(*data) {
+                    output.name = name.into();
+                }
+            }
+            wl_output::Event::Scale { factor } => {
+                if let Some(output) = state.outputs.get_mut(*data) {
+                    output.scale = factor.max(1);
+                }
+            }
+            wl_output::Event::Done if fallback => {
+                if let Some(output) = state.outputs.get_mut(*data) {
+                    // Integer scale only, so fractional scaling comes out slightly too large
+                    let (w, h) = output.size;
+                    let (w, h) = match output.transform {
+                        frame::Transform::Rotated90
+                        | frame::Transform::Rotated270
+                        | frame::Transform::Flipped90
+                        | frame::Transform::Flipped270 => (h, w),
+                        _ => (w, h),
+                    };
+                    output.logical_size = (w / output.scale, h / output.scale);
+                    if output.done {
+                        state.events.push_back(OutputChangeEvent::Logical(*data));
+                    } else {
+                        output.done = true;
+                        debug!(
+                            "Discovered WlOutput {} without xdg-output; Size: {:?}; Logical Size: {:?}; Pos: {:?}",
+                            output.name, output.size, output.logical_size, output.logical_pos
+                        );
+                        state.events.push_back(OutputChangeEvent::Create(*data));
+                    }
                 }
             }
             _ => {}
