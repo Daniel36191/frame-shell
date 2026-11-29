@@ -66,6 +66,17 @@ pub fn step_output(up: bool) {
 }
 
 fn read(kind: &str) -> Option<(String, AudioEndpoint)> {
+    // Get default sink and source
+    let singular = kind.strip_suffix('s')?;
+    let default = Command::new("pactl")
+        .arg(format!("get-default-{}", singular))
+        .output()
+        .ok()?;
+    if !default.status.success() {
+        return None;
+    }
+    let default_name = std::str::from_utf8(&default.stdout).ok()?.trim().to_owned();
+
     let output = Command::new("pactl")
         .args(["-f", "json", "list", kind])
         .output()
@@ -74,11 +85,11 @@ fn read(kind: &str) -> Option<(String, AudioEndpoint)> {
         return None;
     }
     let nodes: serde_json::Value = serde_json::from_slice(&output.stdout).ok()?;
+
     let node = nodes.as_array()?.iter().find(|node| {
-        node["name"]
-            .as_str()
-            .is_some_and(|name| name.contains("platform-sound") && !name.ends_with(".monitor"))
-    })?;
+            node["name"].as_str() == Some(default_name.as_str())
+        })?;
+
     let volumes = node["volume"].as_object()?;
     let mut total = 0.0;
     for volume in volumes.values() {
@@ -88,6 +99,7 @@ fn read(kind: &str) -> Option<(String, AudioEndpoint)> {
             .parse::<f32>()
             .ok()?;
     }
+
     if volumes.is_empty() {
         return None;
     }
