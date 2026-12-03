@@ -54,6 +54,7 @@ set(XRT_FEATURE_OPENXR_INTERACTION_TOUCH_PLUS    ON)
 set(XRT_FEATURE_OPENXR_LAYER_COLOR_SCALE_BIAS    ON)
 set(XRT_FEATURE_OPENXR_LAYER_DEPTH              OFF)
 set(XRT_FEATURE_OPENXR_VARJO_QUAD_VIEWS         OFF)
+set(XRT_FEATURE_OPENXR_SPACE_UNBOUNDED          OFF)
 
 set(XRT_HAVE_BLUETOOTH               OFF)
 set(XRT_HAVE_GST                     OFF)
@@ -184,6 +185,7 @@ if (WIVRN_BUILD_SERVER)
 	if(WIVRN_USE_VULKAN_ENCODE)
 		target_sources(wivrn-server PRIVATE
 			encoder/video_encoder_vulkan.cpp
+			encoder/video_encoder_vulkan_av1.cpp
 			encoder/video_encoder_vulkan_h264.cpp
 			encoder/video_encoder_vulkan_h265.cpp
 			)

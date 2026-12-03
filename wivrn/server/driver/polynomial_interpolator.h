@@ -58,6 +58,33 @@ public:
 private:
 	std::array<sample, stored_samples> data;
 
+	// q and -q are the same rotation, use the sign of the sample closest in time
+	void align_sign(sample & stored)
+	{
+		if constexpr (quaternion)
+		{
+			if (stored.y)
+			{
+				sample * closest = nullptr;
+				for (auto & i: data)
+				{
+					if (&i == &stored or not i.y)
+						continue;
+					if (not closest)
+						closest = &i;
+					else if (std::abs(closest->timestamp - stored.timestamp) > std::abs(i.timestamp - stored.timestamp))
+						closest = &i;
+				}
+				if (closest and closest->y->dot(*stored.y) < 0)
+				{
+					*stored.y *= -1;
+					if (stored.dy)
+						*stored.dy *= -1;
+				}
+			}
+		}
+	}
+
 public:
 	polynomial_interpolator() = default;
 	polynomial_interpolator(XrDuration window, float time_constant) : window(window), time_constant(time_constant) {}
@@ -84,27 +111,7 @@ public:
 				oldest = &i;
 		}
 		*oldest = s;
-		if constexpr (quaternion)
-		{
-			if (s.y)
-			{
-				sample * closest = nullptr;
-				for (auto & i: data)
-				{
-					if (&i == oldest or not i.y)
-						continue;
-					if (not closest)
-						closest = &i;
-					else if (std::abs(closest->timestamp - s.timestamp) > std::abs(i.timestamp - s.timestamp))
-						closest = &i;
-				}
-				if (closest and closest->y->dot(*s.y) < 0)
-				{
-					*oldest->y *= -1;
-					if (oldest->dy) *oldest->dy *= -1;
-				}
-			}
-		}
+		align_sign(*oldest);
 	}
 
 	std::pair<XrTime, XrTime> get_bounds() const

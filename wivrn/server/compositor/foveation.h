@@ -40,15 +40,10 @@ class foveation
 
 	vk::Extent3D foveated_size; // per eye
 
-	// Natural vertical gaze angle
-	const float angle_offset;
-	// Optionally defined from environment variables
-	const float convergence_distance;
-
 	// Eye poses relative to the head (view space); the views may be rotated (cant, tilt, panel roll)
 	xrt_pose eye[2] = {XRT_POSE_IDENTITY, XRT_POSE_IDENTITY};
-	xrt_quat gaze = {};
-	from_headset::override_foveation_center manual_foveation = {};
+	// Per-eye gaze target angles from the headset, in head space
+	std::array<XrVector2f, 2> foveation_angles = {};
 	std::array<foveation_parameter, 2> params;
 	std::array<foveation_description, 2> description;
 
@@ -64,13 +59,11 @@ class foveation
 	// parameters used for last computation
 	struct P
 	{
-		xrt_quat gaze = {};
 		bool flip_y = false;
 		xrt_rect src[2] = {};
 		xrt_fov fovs[2] = {};
 		xrt_pose eye[2] = {XRT_POSE_IDENTITY, XRT_POSE_IDENTITY};
-
-		from_headset::override_foveation_center manual_foveation = {};
+		std::array<XrVector2f, 2> foveation_angles = {};
 	};
 	P last;
 
@@ -85,12 +78,11 @@ class foveation
 	        std::array<xrt_pose, 2> src_pose);
 
 public:
-	foveation(wivrn::vk_bundle &,
-	          vk::Extent3D foveated_size);
+	foveation(wivrn::vk_bundle &, vk::Extent3D foveated_size);
 
 	void resize(wivrn::vk_bundle &, vk::Extent3D foveated_size);
 	void update_tracking(const from_headset::tracking &);
-	void update_foveation_center_override(const from_headset::override_foveation_center &);
+	void update_foveation(const from_headset::foveation &);
 
 	std::array<foveation_description, 2> foveate(
 	        vk::raii::Device &,

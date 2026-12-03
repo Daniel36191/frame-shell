@@ -21,6 +21,7 @@
 #include "wivrn_foveation.h"
 
 #include "driver/xrt_cast.h"
+
 #include "utils/wivrn_vk_bundle.h"
 #include "vk/specialization_constants.h"
 #include "wivrn_packets.h"
@@ -185,32 +186,6 @@ uint32_t divide_and_round_up(uint32_t a, uint32_t b)
 
 } // namespace
 
-static bool is_zero_quat(xrt_quat q)
-{
-	return q.x == 0 and q.y == 0 and q.z == 0 and q.w == 0;
-}
-
-static xrt_vec2 yaw_pitch(xrt_quat q)
-{
-	if (is_zero_quat(q))
-		return xrt_vec2{};
-
-	float sine_theta = std::clamp(-2.0f * (q.y * q.z - q.w * q.x), -1.0f, 1.0f);
-
-	float pitch = std::asin(sine_theta);
-
-	if (std::abs(sine_theta) > 0.99999f)
-	{
-		float scale = std::copysign(2.0, sine_theta);
-		return {scale * std::atan2(-q.z, q.w), pitch};
-	}
-
-	return {
-	        std::atan2(2.0f * (q.x * q.z + q.w * q.y),
-	                   q.w * q.w - q.x * q.x - q.y * q.y + q.z * q.z),
-	        pitch};
-}
-
 static float angles_to_center(float e, float l, float r)
 {
 	e = tan(e);
@@ -228,28 +203,14 @@ namespace wivrn
 
 void foveation::compute_params()
 {
-	auto e = yaw_pitch(gaze); // yaw positive to the left, pitch positive up
-
-	if (manual_foveation.enabled)
-		e.y = manual_foveation.pitch;
-	else if (is_zero_quat(gaze))
-		e.y = -angle_offset; // Natural gaze is not straight forward
-
-	// The gazed point in head space, then seen from each eye in its own view frame: the views can be rotated
-	// relative to the head (cant, tilt, or the Steam Frame's rolled panels), and the fov is in that frame
-	const float distance = manual_foveation.enabled ? manual_foveation.distance : convergence_distance;
-	const xrt_vec3 target{
-	        -std::sin(e.x) * std::cos(e.y) * distance,
-	        std::sin(e.y) * distance,
-	        -std::cos(e.x) * std::cos(e.y) * distance,
-	};
-
 	for (size_t i = 0; i < 2; ++i)
 	{
 		const auto & fov = last.fovs[i];
 
+		// The headset's per-eye gaze angles are in head space, so rotate that direction into each rendered view:
+		// the views can be rotated relative to the head (cant, tilt, or the Steam Frame's rolled panels)
 		const auto & view = last.eye[i];
-		xrt_vec3 from_eye{target.x - view.position.x, target.y - view.position.y, target.z - view.position.z};
+		xrt_vec3 from_eye{std::tan(last.foveation_angles[i].x), std::tan(last.foveation_angles[i].y), -1};
 		xrt_quat to_view;
 		math_quat_invert(&view.orientation, &to_view);
 		xrt_vec3 in_view;
@@ -280,11 +241,6 @@ void foveation::compute_params()
 
 foveation::foveation(wivrn::vk_bundle & bundle, vk::Extent3D foveated_size) :
         foveated_size(foveated_size),
-        // normal sight line is between 10° and 15° below horizontal
-        // https://apps.dtic.mil/sti/tr/pdf/AD0758339.pdf pages 393-394
-        // testing shows 10° looks better
-        angle_offset(10 * M_PI / 180),
-        convergence_distance(1 /* meter*/),
         gpu_buffer(
                 bundle.device,
                 {
@@ -323,36 +279,17 @@ void foveation::resize(wivrn::vk_bundle & bundle, vk::Extent3D size)
 void foveation::update_tracking(const from_headset::tracking & tracking)
 {
 	std::lock_guard lock(mutex);
-
-	const uint8_t orientation_ok = from_headset::pose_flags::orientation_valid | from_headset::pose_flags::orientation_tracked;
-
 	if (tracking.view_flags & XR_VIEW_STATE_POSITION_VALID_BIT)
 	{
 		eye[0] = xrt_cast(tracking.views[0].pose);
 		eye[1] = xrt_cast(tracking.views[1].pose);
 	}
-
-	for (const auto & pose: tracking.device_poses)
-	{
-		if (pose.device != device_id::EYE_GAZE)
-			continue;
-
-		if ((pose.flags & orientation_ok) != orientation_ok)
-			return;
-
-		gaze = xrt_cast(pose.pose.orientation);
-		// Once per server run: shows that eye-tracked (dynamic) foveation is in use
-		static bool logged = false;
-		if (not std::exchange(logged, true))
-			U_LOG_I("Foveation follows the headset's eye gaze");
-		return;
-	}
 }
 
-void foveation::update_foveation_center_override(const from_headset::override_foveation_center & center)
+void foveation::update_foveation(const from_headset::foveation & packet)
 {
 	std::lock_guard lock(mutex);
-	manual_foveation = center;
+	foveation_angles = packet.angles;
 }
 
 static void fill_ubo(
@@ -391,10 +328,6 @@ static bool operator==(const T & a, const T & b)
 {
 	static_assert(std::has_unique_object_representations_v<T>);
 	return std::memcmp(&a, &b, sizeof(T)) == 0;
-}
-static bool operator==(const xrt_quat & a, const xrt_quat & b)
-{
-	return a.x == b.x and a.y == b.y and a.z == b.z and a.w == b.w;
 }
 static bool operator==(const xrt_fov & a, const xrt_fov & b)
 {
@@ -448,21 +381,20 @@ void foveation::update_ubo(
 	    last.src[1] == src_rect[1] and
 	    last.fovs[0] == src_fov[0] and
 	    last.fovs[1] == src_fov[1] and
-	    (last.gaze == gaze or manual_foveation.enabled) and // Ignore the gaze if foveation center is overridden
 	    same_pose(last.eye[0], views[0]) and
 	    same_pose(last.eye[1], views[1]) and
-	    last.manual_foveation.enabled == manual_foveation.enabled and
-	    std::abs(last.manual_foveation.pitch - manual_foveation.pitch) < 0.0005 and
-	    std::abs(last.manual_foveation.distance - manual_foveation.distance) < 0.0005)
+	    last.foveation_angles[0].x == foveation_angles[0].x and
+	    last.foveation_angles[0].y == foveation_angles[0].y and
+	    last.foveation_angles[1].x == foveation_angles[1].x and
+	    last.foveation_angles[1].y == foveation_angles[1].y)
 		return;
 
 	last = {
-	        .gaze = gaze,
 	        .flip_y = flip_y,
 	        .src = {src_rect[0], src_rect[1]},
 	        .fovs = {src_fov[0], src_fov[1]},
 	        .eye = {views[0], views[1]},
-	        .manual_foveation = manual_foveation,
+	        .foveation_angles = foveation_angles,
 	};
 
 	compute_params();

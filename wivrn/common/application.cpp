@@ -235,13 +235,12 @@ std::unordered_map<std::string, application> list_applications()
 		{
 			// Library games carry no icon: the headset shows Steam's cover art for their app id; shortcuts
 			// (non-Steam games) keep theirs
-			bool shortcut = app.appid & 0x02000000;
 			res.emplace(std::to_string(app.appid),
 			            application{
 			                    .name = std::move(app.name),
 			                    .exec = cmd + app.url,
 			                    .url = app.url,
-			                    .icon_path = shortcut ? steam.get_icon(app.appid) : std::nullopt,
+			                    .icon_path = app.icon.empty() ? std::nullopt : std::optional(std::move(app.icon)),
 			                    .last_played = app.last_played,
 			            });
 		}

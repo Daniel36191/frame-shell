@@ -734,6 +734,7 @@ void wivrn_session::operator()(const from_headset::tracking & tracking)
 
 	apply_drag_offset(tracking.drag_offset);
 	hmd.update_tracking(tracking, offset);
+	compositor.update_tracking(tracking);
 	if (roles.left == left_hand_interaction_index)
 		left_hand_interaction.update_tracking(tracking, offset);
 	else
@@ -746,7 +747,6 @@ void wivrn_session::operator()(const from_headset::tracking & tracking)
 
 	if (eye_tracker)
 		eye_tracker->update_tracking(tracking, offset);
-	compositor.update_tracking(tracking);
 
 	if (android_face_tracker)
 		android_face_tracker->update_tracking(tracking, offset);
@@ -756,9 +756,9 @@ void wivrn_session::operator()(const from_headset::tracking & tracking)
 		htc_face_tracker->update_tracking(tracking, offset);
 }
 
-void wivrn_session::operator()(from_headset::override_foveation_center && foveation_center)
+void wivrn_session::operator()(const from_headset::foveation & packet)
 {
-	compositor.update_foveation_center_override(foveation_center);
+	compositor.update_foveation(packet);
 }
 
 void wivrn_session::operator()(from_headset::derived_pose && derived)
@@ -894,6 +894,12 @@ void wivrn_session::operator()(from_headset::feedback && feedback)
 void wivrn_session::operator()(from_headset::battery && battery)
 {
 	hmd.update_battery(battery);
+	left_controller.update_battery(battery);
+	left_hand_interaction.update_battery(battery);
+	right_controller.update_battery(battery);
+	right_hand_interaction.update_battery(battery);
+	if (gamepad_device)
+		gamepad_device->set_battery(battery);
 }
 
 void wivrn_session::operator()(from_headset::visibility_mask_changed && mask)
