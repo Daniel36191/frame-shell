@@ -36,7 +36,7 @@ pub fn check_battery(app: &mut AppState) {
     crate::overlays::toast::Toast::new(
         wlx_common::overlays::ToastTopic::Priority,
         Some(wgui::i18n::Translation::from_raw_text("Battery low")),
-        wgui::i18n::Translation::from_raw_text_string(format!("{level} % left")),
+        wgui::i18n::Translation::from_raw_text(format!("{level} % left")),
     )
     .with_timeout(6.0)
     .with_sound(true)

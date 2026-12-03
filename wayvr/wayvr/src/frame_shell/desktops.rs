@@ -153,10 +153,10 @@ pub fn poll_surfaces(app: &mut AppState) {
         };
         let toast = crate::overlays::toast::Toast::new(
             topic,
-            Some(wgui::i18n::Translation::from_raw_text_string(
+            Some(wgui::i18n::Translation::from_raw_text(
                 notification.title,
             )),
-            wgui::i18n::Translation::from_raw_text_string(notification.body),
+            wgui::i18n::Translation::from_raw_text(notification.body),
         )
         .with_timeout(notification.timeout_seconds)
         .with_sound(notification.sound);
@@ -452,12 +452,15 @@ impl DesktopOverlay {
             (),
             NewGuiPanelParams {
                 extra_vars: [
-                    ("name".into(), crate::frame_hosts::screen_title(&self.name).into()),
-                    ("status".into(), state[0].clone().into()),
-                    ("detail".into(), state[1].clone().into()),
-                    ("hint".into(), state[2].clone().into()),
-                    ("panel_w".into(), panel_w.to_string().into()),
-                    ("panel_h".into(), panel_h.to_string().into()),
+                    (
+                        "name",
+                        Rc::<str>::from(crate::frame_hosts::screen_title(&self.name)),
+                    ),
+                    ("status", Rc::<str>::from(state[0].clone())),
+                    ("detail", Rc::<str>::from(state[1].clone())),
+                    ("hint", Rc::<str>::from(state[2].clone())),
+                    ("panel_w", Rc::<str>::from(panel_w.to_string())),
+                    ("panel_h", Rc::<str>::from(panel_h.to_string())),
                 ]
                 .into(),
                 ..Default::default()

@@ -22,7 +22,7 @@ impl SerialGenerator {
 	}
 }
 
-pub const PROTOCOL_VERSION: u32 = 6;
+pub const PROTOCOL_VERSION: u32 = 7;
 pub const CONNECTION_MAGIC: &str = "wayvr_ipc";
 
 /// Abstract socket name of the IPC server

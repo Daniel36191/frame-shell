@@ -1,5 +1,5 @@
 use std::{
-    ffi::OsStr, os::unix::process::CommandExt, path::PathBuf, process::Command,
+    ffi::OsStr, os::unix::process::CommandExt, path::PathBuf, process::Command, rc::Rc,
     sync::atomic::Ordering,
 };
 
@@ -14,19 +14,18 @@ pub fn register(finder: &mut DesktopFinder) {
     {
         return;
     }
-    let mut entry = finder
-        .find_entries()
-        .remove(APP_ID)
-        .unwrap_or_else(|| DesktopEntry {
-            app_id: APP_ID.into(),
-            app_name: "Desktop".into(),
-            exec_path: EXEC.into(),
-            exec_args: "".into(),
-            icon_path: None,
-            categories: vec!["Utility".into()],
-        });
-    entry.exec_path = EXEC.into();
-    entry.exec_args = "".into();
+    // Keep the installed entry's name and icon, but launch the nested desktop directly
+    let installed = finder.find_entries().remove(APP_ID);
+    let entry = DesktopEntry {
+        exec_argv: Rc::from([Rc::from(EXEC)]),
+        app_id: APP_ID.into(),
+        app_name: installed
+            .as_ref()
+            .map_or_else(|| "Desktop".into(), |e| e.app_name.clone()),
+        icon_path: installed.as_ref().and_then(|e| e.icon_path.clone()),
+        categories: installed
+            .map_or_else(|| Rc::from([Rc::from("Utility")]), |e| e.categories.clone()),
+    };
     finder.add_builtin(entry);
 }
 

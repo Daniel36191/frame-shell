@@ -15,7 +15,7 @@ use crate::{state::AppState, windowing::backend::OverlayMeta};
 /// Helper for managing a list of overlays
 /// Populates `id="panels_root"` with `<Screen>`, `<Mirror>`, `<Panel>` templates
 /// Populates `id="apps_root"` with `<App>` templates (optional)
-/// Uses the following parameters: `name` (All), `display` (Screen, Mirror), `icon` (App, Panel)
+/// Uses the following parameters: `name`+`title` (All), `display` (Screen, Mirror), `icon` (App, Panel)
 pub struct OverlayList {
     overlay_buttons: SecondaryMap<OverlayID, Rc<ComponentButton>>,
     last_metas: Rc<[OverlayMeta]>,
@@ -72,7 +72,7 @@ impl OverlayList {
 
             for (i, meta) in me.last_metas.iter().enumerate() {
                 let mut params = TemplateParams::new();
-                params.insert("title", meta.name.as_ref());
+                params.insert("title", meta.title.as_deref().unwrap_or(&meta.name));
 
                 let (template, root) = match meta.category {
                     // The frame shell groups screens by PC where the layout has PC groups (rebuild_groups)
@@ -101,27 +101,26 @@ impl OverlayList {
                         } else {
                             meta.name.to_string()
                         };
-                        params.insert_rc(
+                        params.insert(
                             "display",
                             format!(
                                 "{}{}",
                                 label.chars().next().unwrap_or_default(),
                                 label.chars().last().unwrap_or_default()
-                            )
-                            .into(),
+                            ),
                         );
                         if embedded {
-                            params.insert_rc(
+                            params.insert(
                                 "title",
-                                crate::frame_hosts::screen_title(&meta.name).into(),
+                                crate::frame_hosts::screen_title(&meta.name),
                             );
                         }
                         ("Screen", panels_root)
                     }
                     OverlayCategory::Mirror => {
-                        params.insert_rc(
+                        params.insert(
                             "display",
-                            (*meta.name).chars().last().unwrap().to_string().into(),
+                            (*meta.name).chars().last().unwrap().to_string(),
                         );
                         ("Mirror", panels_root)
                     }
@@ -132,7 +131,7 @@ impl OverlayList {
                             .next()
                             .unwrap_or(&meta.name)
                             .to_string();
-                        params.insert_rc("display", display.into());
+                        params.insert("display", display);
                         ("Passthru", panels_root)
                     }
                     OverlayCategory::Panel | OverlayCategory::BuiltInPanel => {
@@ -142,7 +141,7 @@ impl OverlayList {
                             "@/edit/panel.svg".into()
                         };
 
-                        params.insert_rc("icon", icon);
+                        params.insert("icon", icon);
                         params.insert("icon_builtin", "@/edit/panel.svg");
                         ("Panel", panels_root)
                     }
@@ -182,7 +181,7 @@ impl OverlayList {
                     continue;
                 }
 
-                params.insert_rc("idx", i.to_string().into());
+                params.insert("idx", i.to_string());
                 params.insert("name", meta.name.as_ref());
                 parser_state.instantiate_template(doc_params, template, layout, root, params)?;
                 let overlay_button =
@@ -279,22 +278,21 @@ fn add_pin(
         return Ok(true);
     }
     let mut params = TemplateParams::new();
-    params.insert_rc("idx", i.to_string().into());
+    params.insert("idx", i.to_string());
     params.insert("name", pin.name.as_str());
-    params.insert_rc(
+    params.insert(
         "icon",
         pin.icon
             .as_ref()
-            .map_or_else(|| "".into(), |x| x.as_str().into()),
+            .map_or("", String::as_str),
     );
     params.insert("icon_builtin", "@/edit/3d.svg");
     params.insert("running_skip", if running { "0" } else { "1" });
-    params.insert("app_id", &pin.app_id);
-    params.insert_rc(
+    params.insert("app_id", pin.app_id.as_str());
+    params.insert(
         "source",
         source
-            .map_or_else(|| "native".to_owned(), |s| s.to_string())
-            .into(),
+            .map_or_else(|| "native".to_owned(), |s| s.to_string()),
     );
     parser_state.instantiate_template(doc_params, "PinnedApp", layout, root, params)?;
 
@@ -317,16 +315,16 @@ fn add_client(
     pin: Option<usize>,
 ) -> anyhow::Result<()> {
     let mut params = TemplateParams::new();
-    params.insert_rc("idx", idx.to_string().into());
+    params.insert("idx", idx.to_string());
     let role = if client.overlay { "Overlay" } else { "VR app" };
-    params.insert("name", &format!("{} · {role}", client.name));
+    params.insert("name", format!("{} · {role}", client.name));
     params.insert(
         "overlay_display",
         if client.overlay { "flex" } else { "none" },
     );
     params.insert(
         "auto_label",
-        &format!(
+        format!(
             "Auto-detect: {role}{}",
             if client.presentation_mode == 0 {
                 " ✓"
@@ -353,28 +351,25 @@ fn add_client(
     );
     params.insert("show", client.show.as_str());
     params.insert("pin_skip", if pin.is_some() { "0" } else { "1" });
-    params.insert_rc("pin", pin.unwrap_or_default().to_string().into());
-    params.insert_rc("client", client.client_id.to_string().into());
-    params.insert_rc(
+    params.insert("pin", pin.unwrap_or_default().to_string());
+    params.insert("client", client.client_id.to_string());
+    params.insert(
         "source",
         source
-            .map_or_else(|| "native".to_owned(), |s| s.to_string())
-            .into(),
+            .map_or_else(|| "native".to_owned(), |s| s.to_string()),
     );
     params.insert("stop_skip", if client.app_id.is_some() { "0" } else { "1" });
     let template = if let Some(app_id) = &client.app_id {
-        params.insert_rc(
+        params.insert(
             "source",
             source
-                .map_or_else(|| "native".to_owned(), |s| s.to_string())
-                .into(),
+                .map_or_else(|| "native".to_owned(), |s| s.to_string()),
         );
         params.insert("app_id", app_id.as_str());
-        params.insert_rc(
+        params.insert(
             "icon",
             dash_frontend::game_icon_path(app_id)
-                .unwrap_or_default()
-                .into(),
+                .unwrap_or_default(),
         );
         params.insert("icon_builtin", "@/edit/3d.svg");
         "Client"
@@ -455,7 +450,7 @@ fn rebuild_groups(
     for (g, host) in hosts.iter().enumerate() {
         let connected = host.source.is_some();
         let mut params = TemplateParams::new();
-        params.insert_rc("idx", g.to_string().into());
+        params.insert("idx", g.to_string());
         params.insert("name", host.name.as_str());
         params.insert(
             "presenting_display",
@@ -473,7 +468,7 @@ fn rebuild_groups(
         } else {
             (format!("::FrameShell connect {}", host.cookie), "Connect")
         };
-        params.insert_rc("action", action.into());
+        params.insert("action", action);
         params.insert("action_label", label);
         parser_state.instantiate_template(doc_params, "HostGroup", layout, hosts_root, params)?;
         let group = parser_state.get_widget_id(&format!("host_{g}"))?;
@@ -495,19 +490,18 @@ fn rebuild_groups(
                     "none"
                 },
             );
-            params.insert_rc(
+            params.insert(
                 "display",
                 screen_label(
                     &crate::frame_hosts::monitor_label(&meta.name)
                         .unwrap_or_else(|| meta.name.to_string()),
-                )
-                .into(),
+                ),
             );
-            params.insert_rc("idx", i.to_string().into());
+            params.insert("idx", i.to_string());
             params.insert("name", meta.name.as_ref());
-            params.insert_rc(
+            params.insert(
                 "title",
-                crate::frame_hosts::screen_title(&meta.name).into(),
+                crate::frame_hosts::screen_title(&meta.name),
             );
             parser_state.instantiate_template(doc_params, "Screen", layout, group, params)?;
             let button =

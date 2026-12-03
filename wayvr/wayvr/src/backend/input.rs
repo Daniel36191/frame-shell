@@ -91,6 +91,13 @@ pub struct InputState {
     disable_lerp_until: Instant,
     pub head_yaw_total: f64,
     head_last_yaw: Option<f64>,
+    pub head: HeadInput,
+}
+
+#[derive(Debug, Clone, Copy, Default)]
+pub struct HeadInput {
+    pub now: PointerState,
+    pub before: PointerState,
 }
 
 impl InputState {
@@ -109,7 +116,16 @@ impl InputState {
             disable_lerp_until: Instant::now(),
             head_yaw_total: 0.0,
             head_last_yaw: None,
+            head: HeadInput::default(),
         }
+    }
+
+    pub fn just_pressed(&self, action: impl Fn(&PointerState) -> bool) -> bool {
+        self.pointers
+            .iter()
+            .map(|p| (&p.now, &p.before))
+            .chain(std::iter::once((&self.head.now, &self.head.before)))
+            .any(|(now, before)| action(now) && !action(before))
     }
 
     pub fn should_disable_lerp(&self) -> bool {
@@ -207,6 +223,7 @@ impl InputState {
         self.pointers[0].before = self.pointers[0].now;
         self.pointers[1].before = self.pointers[1].now;
         self.cursors.next_frame();
+        self.head.before = self.head.now;
     }
 
     pub fn post_update(&mut self, session: &AppSession) {
@@ -279,6 +296,8 @@ impl InputState {
 /// A mouse cursor that screens share: the local desktop's, or one PC's (its source id)
 pub type CursorId = u64;
 pub const LOCAL_CURSOR: CursorId = u64::MAX;
+/// The nested compositor's pointer, shared by all WayVR windows
+pub const WAYVR_CURSOR: CursorId = u64::MAX - 1;
 
 struct CursorState {
     id: CursorId,
@@ -496,6 +515,8 @@ pub struct PointerState {
     pub click_modifier_right: bool,
     pub click_modifier_middle: bool,
     pub move_mouse: bool,
+    pub volume_up: bool,
+    pub volume_down: bool,
 }
 
 impl PointerState {
@@ -1063,11 +1084,11 @@ fn start_grab(par: StartGrabParams) {
     // - not in editmode
     // - not using grab_float
     // - grabbing with one hand. (grabbing with the 2nd hand will grab the individual overlay instead)
-    let grab_anchor = !par.edit_mode
-        && !par.grab_float
-        && !app.anchor_grabbed
-        && matches!(state.positioning, Positioning::Anchored)
-        && !(app.session.config.middle_grabs_single
+    let grab_anchor = !(par.edit_mode
+        || par.grab_float
+        || app.anchor_grabbed
+        || !matches!(state.positioning, Positioning::Anchored)
+        || app.session.config.middle_grabs_single
             && pointer.interaction.mode == PointerMode::Middle);
 
     let relative_grab_transform = if grab_anchor {
@@ -1117,7 +1138,7 @@ fn start_grab(par: StartGrabParams) {
     )));
 
     if let Some(hand) = pointer.hand()
-        && !app.session.config.hide_grab_help
+        && app.session.config.show_grab_help
         && !pointer.handsfree
     {
         let pos = state.positioning;

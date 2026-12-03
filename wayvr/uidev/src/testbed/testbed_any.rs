@@ -10,10 +10,9 @@ use wgui::{
 	font_config::WguiFontConfig,
 	globals::WguiGlobals,
 	layout::{Layout, LayoutParams, LayoutUpdateParams},
-	palette::WguiColorPalette,
 	parser::{ParseDocumentExtra, ParseDocumentParams, ParserState},
 };
-use wlx_common::locale::WayVRLangProvider;
+use wlx_common::{locale::WayVRLangProvider, palette::load_palette};
 
 pub struct TestbedAny {
 	pub layout: Layout,
@@ -25,7 +24,10 @@ pub struct TestbedAny {
 impl TestbedAny {
 	pub fn new(assets: Box<assets::Asset>, name: &str) -> anyhow::Result<Self> {
 		let path = if name.ends_with(".xml") {
-			AssetPathRef::FileOrBuiltIn(name)
+			AssetPathRef::FileOrBuiltIn {
+				path: name,
+				fallback: None,
+			}
 		} else {
 			AssetPathRef::BuiltIn(&format!("gui/{name}.xml"))
 		};
@@ -38,17 +40,19 @@ impl TestbedAny {
 			&lang_provider,
 			&WguiFontConfig::default(),
 			PathBuf::new(), // cwd
-			WguiColorPalette::get_builtin(&palette_name),
+			load_palette(&palette_name),
 		)?;
 
+		let extra = ParseDocumentExtra {
+			root_dir: Some(path.to_rc().strip_filename()),
+			..Default::default()
+		};
+
 		let (layout, state) = wgui::parser::new_layout_from_assets(
+			&globals,
 			&ParseDocumentParams {
-				globals,
 				path,
-				extra: ParseDocumentExtra {
-					root_dir: Some(path.to_rc().strip_filename()),
-					..Default::default()
-				},
+				extra: Some(&extra),
 			},
 			LayoutParams::default(),
 		)?;

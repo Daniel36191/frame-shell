@@ -2,7 +2,6 @@ use std::{marker::PhantomData, rc::Rc};
 
 use wgui::{
 	animation::{Animation, AnimationDuration, AnimationEasing},
-	assets::AssetPathRef,
 	color::{WguiColor, WguiColorName, WguiNamedColor},
 	components::{ComponentTrait, button::ComponentButton},
 	event::CallbackDataCommon,
@@ -21,16 +20,11 @@ use crate::{
 };
 
 pub struct TabHome<T> {
-	#[allow(dead_code)]
-	pub state: ParserState,
+	_state: ParserState,
 	marker: PhantomData<T>,
 }
 
-impl<T> Tab<T> for TabHome<T> {
-	fn get_type(&self) -> TabType {
-		TabType::Home
-	}
-}
+impl<T> Tab<T> for TabHome<T> {}
 
 fn get_supporter_anim(
 	btn: Rc<ComponentButton>,
@@ -85,10 +79,7 @@ fn get_supporter_anim(
 				let variants = translated.split('|').collect::<Vec<&str>>();
 				let variant = variants[rand::random_range(0..variants.len() - 1)];
 
-				btn.set_text(
-					common,
-					Translation::from_raw_text_string(variant.replace("{USER}", &username)),
-				);
+				btn.set_text(common, Translation::from_raw_text(variant.replace("{USER}", &username)));
 			}
 
 			// last iter
@@ -127,24 +118,20 @@ async fn config_supporters(btn: Rc<ComponentButton>, tasks: LayoutTasks) {
 fn configure_label_hello(common: &mut CallbackDataCommon, label_hello: Widget, config: &GeneralConfig) {
 	let username = wlx_common::locale::capitalize_string(&various::get_username());
 
-	let translated = if !config.hide_username {
+	let translated = if config.show_username {
 		common.i18n().translate_and_replace("HELLO_USER", ("{USER}", &username))
 	} else {
 		common.i18n().translate("HELLO").to_string()
 	};
 
 	let mut label_hello = label_hello.get_as::<WidgetLabel>().unwrap();
-	label_hello.set_text(common, Translation::from_raw_text(&translated));
+	label_hello.set_text(common, Translation::from_raw_text(translated));
 }
 
 impl<T> TabHome<T> {
 	pub fn new(frontend: &mut Frontend<T>, parent_id: WidgetID, data: &mut T) -> anyhow::Result<Self> {
 		let state = wgui::parser::parse_from_assets(
-			&ParseDocumentParams {
-				globals: frontend.layout.state.globals.clone(),
-				path: AssetPathRef::BuiltIn("gui/tab/home.xml"),
-				extra: Default::default(),
-			},
+			&ParseDocumentParams::builtin("gui/tab/home.xml"),
 			&mut frontend.layout,
 			parent_id,
 		)?;
@@ -182,7 +169,7 @@ impl<T> TabHome<T> {
 			.detach();
 
 		Ok(Self {
-			state,
+			_state: state,
 			marker: PhantomData,
 		})
 	}

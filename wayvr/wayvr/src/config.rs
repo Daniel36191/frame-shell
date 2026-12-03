@@ -9,45 +9,15 @@ use wayvr_ipc::packet_client::{WvrPinLaunchParams, WvrProcessLaunchParams};
 use wlx_common::{
     astr_containers::AStrMap,
     config::{
-        AltModifier, CaptureMethod, ChromaKeyParams, DefaultPositioning, GeneralConfig,
-        HandsfreeAltTab, HandsfreePointer, InputCaptureMethod, InputEmulationMethod, PinnedApp,
-        SerializedWindowSet,
+        AltModifier, CONFIG_VERSION, CaptureMethod, ChromaKeyParams, DefaultPositioning,
+        GeneralConfig, HandsfreeAltTab, HandsfreePointer, InputCaptureMethod, InputEmulationMethod,
+        PinnedApp, SerializedWindowSet, SttProviderKind,
     },
     config_io,
+    keyboard::KeyboardModel,
     locale::Language,
     overlays::BackendAttribValue,
 };
-
-const FALLBACKS: [&str; 1] = [include_str!("res/keyboard.yaml")];
-
-const FILES: [&str; 1] = ["keyboard.yaml"];
-
-#[derive(Clone, Copy)]
-#[repr(usize)]
-pub enum ConfigType {
-    Keyboard,
-}
-
-pub fn load_known_yaml<T>(config_type: ConfigType) -> T
-where
-    T: for<'de> Deserialize<'de>,
-{
-    let fallback = FALLBACKS[config_type as usize];
-    let file_name = FILES[config_type as usize];
-    let maybe_override = config_io::load(file_name);
-
-    for yaml in [maybe_override.as_deref(), Some(fallback)].iter().flatten() {
-        match serde_yaml::from_str::<T>(yaml) {
-            Ok(d) => return d,
-            Err(e) => {
-                error!("Failed to parse {file_name}, falling back to defaults.");
-                error!("{e}");
-            }
-        }
-    }
-    // can only get here if internal fallback is broken
-    panic!("No usable config found.");
-}
 
 const SUPPORTED_EXTESIONS: [&str; 4] = ["yaml", "yml", "json", "json5"];
 
@@ -144,11 +114,12 @@ pub struct AutoSettings {
     pub notifications_enabled: bool,
     pub notifications_sound_enabled: bool,
     pub keyboard_sound_enabled: bool,
+    pub keyboard_model: KeyboardModel,
     pub upright_screen_fix: bool,
     pub double_cursor_fix: bool,
     pub enable_watch: bool,
     pub sets_on_watch: bool,
-    pub hide_grab_help: bool,
+    pub show_grab_help: bool,
     pub allow_sliding: bool,
     pub focus_follows_mouse_mode: bool,
     pub left_handed_mouse: bool,
@@ -174,7 +145,7 @@ pub struct AutoSettings {
     pub space_gravity_floor_height: f32,
     pub space_rotate_unlocked: bool,
     pub clock_12h: bool,
-    pub hide_username: bool,
+    pub show_username: bool,
     pub opaque_background: bool,
     pub xwayland_by_default: bool,
     pub context_menu_hold_and_release: bool,
@@ -201,6 +172,9 @@ pub struct AutoSettings {
     pub default_opacity: f32,
     pub default_positioning: DefaultPositioning,
     pub middle_grabs_single: bool,
+    pub stt_provider: SttProviderKind,
+    pub whisper_recent_languages: Vec<Arc<str>>,
+    pub config_version: u32,
 }
 
 fn get_settings_path() -> PathBuf {
@@ -222,11 +196,12 @@ pub fn save_settings(config: &GeneralConfig) -> anyhow::Result<()> {
         notifications_enabled: config.notifications_enabled,
         notifications_sound_enabled: config.notifications_sound_enabled,
         keyboard_sound_enabled: config.keyboard_sound_enabled,
+        keyboard_model: config.keyboard_model,
         upright_screen_fix: config.upright_screen_fix,
         double_cursor_fix: config.double_cursor_fix,
         enable_watch: config.enable_watch,
         sets_on_watch: config.sets_on_watch,
-        hide_grab_help: config.hide_grab_help,
+        show_grab_help: config.show_grab_help,
         allow_sliding: config.allow_sliding,
         focus_follows_mouse_mode: config.focus_follows_mouse_mode,
         left_handed_mouse: config.left_handed_mouse,
@@ -252,7 +227,7 @@ pub fn save_settings(config: &GeneralConfig) -> anyhow::Result<()> {
         space_gravity_floor_height: config.space_gravity_floor_height,
         space_rotate_unlocked: config.space_rotate_unlocked,
         clock_12h: config.clock_12h,
-        hide_username: config.hide_username,
+        show_username: config.show_username,
         opaque_background: config.opaque_background,
         xwayland_by_default: config.xwayland_by_default,
         context_menu_hold_and_release: config.context_menu_hold_and_release,
@@ -279,6 +254,9 @@ pub fn save_settings(config: &GeneralConfig) -> anyhow::Result<()> {
         default_opacity: config.default_opacity,
         default_positioning: config.default_positioning,
         middle_grabs_single: config.middle_grabs_single,
+        stt_provider: config.stt_provider,
+        whisper_recent_languages: config.whisper_recent_languages.clone(),
+        config_version: CONFIG_VERSION,
     };
 
     let json = serde_json::to_string_pretty(&conf).unwrap(); // want panic
@@ -296,6 +274,7 @@ pub struct AutoState {
     pub spawn_overlays: Vec<Arc<str>>,
     pub last_set: u32,
     pub attribs: AStrMap<Vec<BackendAttribValue>>,
+    pub state_version: u32,
 }
 
 fn get_state_path() -> PathBuf {
@@ -310,6 +289,7 @@ pub fn save_state(config: &GeneralConfig) -> anyhow::Result<()> {
         last_set: config.last_set,
         spawn_overlays: config.spawn_overlays.clone(),
         attribs: config.attribs.clone(),
+        state_version: CONFIG_VERSION,
     };
 
     let json = serde_json::to_string_pretty(&conf).unwrap(); // want panic

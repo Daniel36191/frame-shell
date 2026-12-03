@@ -6,6 +6,13 @@
     <var key="side_button_size" value="48" />
   </vars>
 
+  <!-- id, tooltip, src_builtin -->
+  <template name="BottomButton">
+    <Button color="background(transparent)" border_color="background(transparent)" tooltip_side="top" id="${id}" tooltip="${tooltip}">
+      <sprite src_builtin="${src_builtin}" width="24" height="24" margin="8" />
+    </Button>
+  </template>
+
   <template name="SideButton">
     <Button
       id="${id}"
@@ -152,6 +159,7 @@
             <Button id="btn_battery" color="background(transparent)" border_color="background(transparent)" tooltip_str="Battery / performance" tooltip_side="top">
               <sprite src_builtin="@/dashboard/battery.svg" width="24" height="24" margin="8" />
             </Button>
+            <BottomButton id="btn_reset_space_drag" tooltip="RESET_SPACE_DRAG" src_builtin="@/dashboard/drag.svg"/>
           </div>
 
           <!-- Right bottom side -->

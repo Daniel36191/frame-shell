@@ -43,14 +43,14 @@
 		"MOVE_PRESS_AND_DRAG": "Bewegen (drücken & ziehen)",
 		"OPACITY": "Undurchsichtigkeit",
 		"POS_ANCHORED": "Verankert: Bewegt sich gemeinsam mit dem Set. Standard.",
-		"POS_FLOATING": "Schwebend: Bewegt sich unabhängig, zentriert sich beim Anzeigen neu.",
 		"POS_HAND_L": "Folgt der linken Hand.",
 		"POS_HAND_R": "Rechter Hand folgen.",
 		"POS_HMD": "Folgt dem HMD.",
 		"POS_STATIC": "Statisch: Nicht Teil eines Sets, kein Recenter.",
 		"POSITIONING": "Positionierung",
 		"RESIZE_PRESS_AND_DRAG": "Größe ändern (drücken & ziehen)",
-		"RESIZE_CORNER": "Zum Vergrößern ziehen"
+		"RESIZE_CORNER": "Zum Vergrößern ziehen",
+		"POS_FLOATING": "Schwebend: Bewegt sich unabhängig, wird mit dem Anker gespeichert."
 	},
 	"DEFINITIONS": {
 		"ANCHORED": "Verankert",
@@ -170,7 +170,9 @@
 		"DOWNLOAD_GUIDANCE": "Spracherkennung unter Einstellungen > Features einrichten!",
 		"INITIAL_TEXT": "Mic-Taste gedrückt halten, um die Transkription zu starten...",
 		"INIT_ERROR": "Fehler beim Starten der Whisper-Engine",
-		"ENTER_KEY": "Enter-Taste"
+		"ENTER_KEY": "Enter-Taste",
+		"LANGUAGE": "Transkriptionssprache",
+		"AUTO": "Automatisch"
 	},
 	"NOTIFICATION": {
 		"NOT_RUNNING_XR_VR": "Stelle sicher, dass Monado, WiVRn oder SteamVR läuft.",

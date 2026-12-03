@@ -24,7 +24,7 @@ use wgui::{
     drawing::Color,
     event::{CallbackDataCommon, EventListenerKind},
     i18n::Translation,
-    parser::{Fetchable, ParseDocumentParams},
+    parser::{Fetchable, ParseDocumentExtra, ParseDocumentParams},
     widget::{EventResult, label::WidgetLabel},
 };
 use wlx_common::{
@@ -79,24 +79,29 @@ const DROPPED_VALUE: usize = 5;
 const NOTIFICATION: usize = 6;
 const SOURCE: usize = 7;
 
+const WATCH_XML: &str = "gui/watch.xml";
+
+const fn doc_params(extra: Option<&ParseDocumentExtra>) -> ParseDocumentParams<'_> {
+    ParseDocumentParams {
+        path: AssetPathRef::FileOrBuiltIn {
+            path: WATCH_XML,
+            fallback: None,
+        },
+        extra,
+    }
+}
+
 pub fn create_watch(app: &mut AppState) -> anyhow::Result<OverlayWindowConfig> {
     let state = WatchState {
         clock_12h: app.session.config.clock_12h,
         ..Default::default()
     };
-    let watch_xml = "gui/watch.xml";
 
     let mut panel =
-        GuiPanel::new_from_template(app, watch_xml, state, NewGuiPanelParams::default())?;
+        GuiPanel::new_from_template(app, WATCH_XML, state, NewGuiPanelParams::default())?;
 
     sets_or_overlays(&mut panel, app);
     init_metrics(&mut panel);
-
-    let doc_params = ParseDocumentParams {
-        globals: panel.layout.state.globals.clone(),
-        path: AssetPathRef::FileOrBuiltIn(watch_xml),
-        extra: panel.doc_extra.take().unwrap_or_default(),
-    };
 
     panel.on_notify = Some(Box::new({
         let name = WATCH_NAME;
@@ -106,14 +111,14 @@ pub fn create_watch(app: &mut AppState) -> anyhow::Result<OverlayWindowConfig> {
                 &mut panel.layout,
                 &mut panel.parser_state,
                 &event_data,
-                &doc_params,
+                &doc_params(panel.doc_extra.as_ref()),
             )?;
 
             elems_changed |= panel.state.set_list.on_notify(
                 &mut panel.layout,
                 &mut panel.parser_state,
                 &event_data,
-                &doc_params,
+                &doc_params(panel.doc_extra.as_ref()),
             )?;
 
             elems_changed |= panel.state.device_list.on_notify(
@@ -121,7 +126,7 @@ pub fn create_watch(app: &mut AppState) -> anyhow::Result<OverlayWindowConfig> {
                 &mut panel.layout,
                 &mut panel.parser_state,
                 &event_data,
-                &doc_params,
+                &doc_params(panel.doc_extra.as_ref()),
             )?;
 
             match event_data {
@@ -144,7 +149,7 @@ pub fn create_watch(app: &mut AppState) -> anyhow::Result<OverlayWindowConfig> {
                             panel.layout.remove_children(clock_root);
 
                             panel.parser_state.instantiate_template(
-                                &doc_params,
+                                &doc_params(panel.doc_extra.as_ref()),
                                 "Clock",
                                 &mut panel.layout,
                                 clock_root,

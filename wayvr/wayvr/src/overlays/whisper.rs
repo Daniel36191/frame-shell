@@ -1,25 +1,28 @@
-use std::{cell::RefCell, rc::Rc, time::Duration};
+use std::{cell::RefCell, rc::Rc, sync::Arc, time::Duration};
 
 use glam::Affine3A;
 use wgui::{
     animation::{Animation, AnimationDuration, AnimationEasing},
     color::WguiColor,
-    components::button::ComponentButton,
+    components::button::{ButtonClickEvent, ComponentButton},
     drawing::Color,
     event::{CallbackDataCommon, EventCallback, StyleSetRequest},
     i18n::Translation,
     layout::{LayoutTask, WidgetID},
     log::LogErr,
-    parser::Fetchable,
+    parser::{AttribPair, Fetchable},
     taffy,
     widget::{EventResult, label::WidgetLabel, rectangle::WidgetRectangle},
+    windowing::context_menu::{self, Blueprint, OpenParams},
 };
 use wlx_common::{
-    data_dir,
+    config::SttProviderKind,
     overlays::{BackendAttrib, BackendAttribValue, ToastTopic},
     windowing::OverlayWindowState,
 };
 
+#[cfg(any(feature = "wayland", feature = "x11"))]
+use crate::subsystem::clipboard;
 use crate::{
     backend::task::{OverlayTask, TaskType, ToggleMode},
     gui::{
@@ -32,26 +35,122 @@ use crate::{
     overlays::toast::Toast,
     state::AppState,
     subsystem::{
-        clipboard::{self, ClipboardProvider},
+        clipboard::ClipboardProvider,
         hid::VirtualKey,
         input::InputFocus,
-        whisper_stt::{PttProgress, WhisperStt},
+        stt::{PttProgress, SttSession, WHISPER_LANGUAGES},
+        web_api_stt::WebApiStt,
     },
     windowing::{
         OverlaySelector,
         window::{OverlayCategory, OverlayWindowConfig},
     },
 };
-#[cfg(feature = "wayland")]
+#[cfg(any(feature = "wayland", feature = "x11"))]
 use wlx_common::DesktopBackend;
+#[cfg(feature = "whisper")]
+use {crate::subsystem::whisper_stt::WhisperStt, wlx_common::data_dir};
 
 const WHISPER_NAME: &str = "whisper";
+const MAX_RECENT_LANGUAGES: usize = 4;
+
+struct LanguageMenuState {
+    current: Rc<str>,
+    recent: Vec<Rc<str>>,
+}
+
+impl LanguageMenuState {
+    fn new(recent: Vec<Rc<str>>) -> Self {
+        let current = recent.first().cloned().unwrap_or_default();
+        Self { current, recent }
+    }
+
+    fn language(&self) -> Option<String> {
+        (!self.current.is_empty()).then(|| self.current.to_string())
+    }
+
+    fn set(&mut self, code: Rc<str>) -> Vec<Arc<str>> {
+        self.current = code.clone();
+
+        self.recent.retain(|c| c != &code);
+        self.recent.insert(0, code);
+        self.recent.truncate(MAX_RECENT_LANGUAGES);
+
+        self.recent.iter().map(|c| Arc::from(c.as_ref())).collect()
+    }
+}
+
+fn whisper_language_translation(code: &str) -> Translation {
+    if code.is_empty() {
+        Translation::from_translation_key("WHISPER.AUTO")
+    } else {
+        let name = WHISPER_LANGUAGES
+            .iter()
+            .find(|(c, _)| *c == code)
+            .map_or(code, |(_, name)| *name);
+
+        Translation::from_raw_text(name.to_string())
+    }
+}
+
+fn whisper_language_code_translation(code: &str) -> Translation {
+    if code.is_empty() {
+        Translation::from_translation_key("WHISPER.AUTO")
+    } else {
+        Translation::from_raw_text(code.to_uppercase())
+    }
+}
+
+fn whisper_language_cell(code: &str) -> context_menu::Cell {
+    context_menu::Cell::Button(context_menu::Button {
+        title: whisper_language_translation(code),
+        attribs: vec![AttribPair {
+            attrib: Rc::from("_release"),
+            value: Rc::from(format!("::WhisperSetLanguage {code}")),
+        }],
+        ..Default::default()
+    })
+}
+
+fn whisper_language_cells(lang: &LanguageMenuState) -> Vec<context_menu::Cell> {
+    let mut cells = vec![whisper_language_cell("")];
+
+    let recents: Vec<&str> = lang
+        .recent
+        .iter()
+        .map(AsRef::as_ref)
+        .filter(|code| !code.is_empty())
+        .collect();
+
+    for code in &recents {
+        cells.push(whisper_language_cell(code));
+    }
+
+    if !recents.is_empty() {
+        cells.push(context_menu::Cell::Separator);
+    }
+
+    let mut rest: Vec<&(&str, &str)> = WHISPER_LANGUAGES
+        .iter()
+        .filter(|(code, _)| !recents.contains(code))
+        .collect();
+
+    rest.sort_by(|a, b| a.1.cmp(b.1));
+
+    for (code, _) in rest {
+        cells.push(whisper_language_cell(code));
+    }
+
+    cells
+}
 
 struct WhisperState {
     clipboard_provider: Option<Box<dyn ClipboardProvider>>,
     last_transcription: Option<Rc<str>>,
     id_rect_vu_meter: WidgetID,
     id_label_progress: WidgetID,
+    btn_language: Option<Rc<ComponentButton>>,
+    lang_state: Rc<RefCell<LanguageMenuState>>,
 }
 
 impl WhisperState {
@@ -75,6 +174,21 @@ impl WhisperState {
             }
         }
         false
+    }
+
+    fn set_language(&mut self, common: &mut CallbackDataCommon, app: &mut AppState, code: Rc<str>) {
+        app.session.config.whisper_recent_languages =
+            self.lang_state.borrow_mut().set(code.clone());
+
+        app.session.config_dirty = true;
+
+        if let Some(stt) = app.stt.as_mut() {
+            stt.set_language((!code.is_empty()).then(|| code.to_string()));
+        }
+
+        if let Some(button) = self.btn_language.as_ref() {
+            button.set_text(common, whisper_language_code_translation(&code));
+        }
     }
 }
 
@@ -100,7 +214,7 @@ fn start_progress_state(
     Animation::new_ex(
         id_rect_vu_meter, /* any tbh */
         0,
-        AnimationDuration::SecondsFixed(120.0), // max 120 seconds (whisper_stt MAX_DURATION is currently set to 30, account for processing time)
+        AnimationDuration::SecondsFixed(120.0),
         AnimationEasing::Linear,
         Box::new(move |common, data| {
             let rect_vu_meter = data.obj.cast_mut::<WidgetRectangle>().unwrap();
@@ -150,7 +264,7 @@ fn start_progress_state(
                     .set_widget_visible(id_label_progress, true);
                 label.set_text(
                     common,
-                    Translation::from_raw_text_string(format!(
+                    Translation::from_raw_text(format!(
                         "{}%",
                         ((st.processed_samples as f32 / st.sent_samples as f32) * 100.0).round()
                             as i32
@@ -196,6 +310,15 @@ pub fn create_whisper(app: &mut AppState) -> anyhow::Result<OverlayWindowConfig>
         last_transcription: None,
         id_rect_vu_meter: Default::default(),
         id_label_progress: Default::default(),
+        btn_language: None,
+        lang_state: Rc::new(RefCell::new(LanguageMenuState::new(
+            app.session
+                .config
+                .whisper_recent_languages
+                .iter()
+                .map(|s| Rc::from(s.as_ref()))
+                .collect(),
+        ))),
     };
     let xml = "gui/whisper.xml";
 
@@ -226,55 +349,91 @@ pub fn create_whisper(app: &mut AppState) -> anyhow::Result<OverlayWindowConfig>
                             return Ok(EventResult::Pass);
                         }
 
-                        let whisper = if let Some(x) = app.whisper_sst.as_mut() {
-                            x
-                        } else {
-                            let model_path = data_dir::get_path("whisper")
-                                .join(app.session.config.whisper_model.as_ref());
-                            if model_path.is_file() {
-                                app.whisper_sst = match WhisperStt::new(
-                                    model_path,
-                                    app.session.config.whisper_gpu,
-                                )
-                                .log_err("Error while starting Whisper engine")
-                                {
-                                    Ok(x) => Some(x),
-                                    Err(e) => {
-                                        Toast::new(
-                                            ToastTopic::System,
-                                            Some(Translation::from_translation_key(
-                                                "WHISPER.INIT_ERROR",
-                                            )),
-                                            Translation::from_raw_text_string(e.to_string()),
+                        if app.stt.is_none() {
+                            let language = state.lang_state.borrow().language();
+                            let config = &app.session.config;
+                            let result = match config.stt_provider {
+                                SttProviderKind::WebApiStt => config
+                                    .stt_provider_url
+                                    .as_deref()
+                                    .filter(|url| !url.is_empty())
+                                    .ok_or_else(|| {
+                                        anyhow::anyhow!("No STT API endpoint configured")
+                                    })
+                                    .and_then(|url| {
+                                        WebApiStt::new(
+                                            url,
+                                            config.stt_provider_key.as_deref(),
+                                            config
+                                                .stt_provider_model
+                                                .as_deref()
+                                                .unwrap_or("whisper-1"),
                                         )
-                                        .with_timeout(5.)
-                                        .with_sound(true)
-                                        .submit(app);
-                                        return Ok(EventResult::Consumed);
+                                        .map(|backend| SttSession::new(backend, language))
+                                    }),
+                                SttProviderKind::WhisperStt => {
+                                    #[cfg(feature = "whisper")]
+                                    {
+                                        let model_path = data_dir::get_path("whisper")
+                                            .join(config.whisper_model.as_ref());
+                                        if !model_path.is_file() {
+                                            Toast::new(
+                                                ToastTopic::System,
+                                                Some(Translation::from_translation_key(
+                                                    "WHISPER.MODEL_NOT_DOWNLOADED",
+                                                )),
+                                                Translation::from_translation_key(
+                                                    "WHISPER.DOWNLOAD_GUIDANCE",
+                                                ),
+                                            )
+                                            .with_timeout(5.)
+                                            .with_sound(true)
+                                            .submit(app);
+                                            return Ok(EventResult::Consumed);
+                                        }
+                                        WhisperStt::new(model_path, config.whisper_gpu)
+                                            .map(|backend| SttSession::new(backend, language))
+                                    }
+                                    #[cfg(not(feature = "whisper"))]
+                                    {
+                                        Err(anyhow::anyhow!("Whisper support is not compiled in"))
                                     }
                                 }
-                            } else {
+                            };
+
+                            match result.log_err("Error while starting STT engine") {
+                                Ok(stt) => app.stt = Some(stt),
+                                Err(e) => {
+                                    Toast::new(
+                                        ToastTopic::System,
+                                        Some(Translation::from_translation_key(
+                                            "WHISPER.INIT_ERROR",
+                                        )),
+                                        Translation::from_raw_text(e.to_string()),
+                                    )
+                                    .with_timeout(5.)
+                                    .with_sound(true)
+                                    .submit(app);
+                                    return Ok(EventResult::Consumed);
+                                }
+                            }
+                        }
+
+                        match app.stt.as_mut().unwrap().ptt_start() {
+                            Ok(progress_rx) => {
+                                start_progress_state(common, state, progress_rx);
+                            }
+                            Err(e) => {
+                                log::error!("Could not start STT: {e}");
                                 Toast::new(
                                     ToastTopic::System,
-                                    Some(Translation::from_translation_key(
-                                        "WHISPER.MODEL_NOT_DOWNLOADED",
-                                    )),
-                                    Translation::from_translation_key("WHISPER.DOWNLOAD_GUIDANCE"),
+                                    None,
+                                    Translation::from_raw_text(e.to_string()),
                                 )
                                 .with_timeout(5.)
                                 .with_sound(true)
                                 .submit(app);
-                                return Ok(EventResult::Consumed);
                             }
-
-                            app.whisper_sst.as_mut().unwrap()
-                        };
-
-                        match whisper.ptt_start() {
-                            Ok(progress_rx) => {
-                                start_progress_state(common, state, progress_rx);
-                            }
-                            Err(e) => log::error!("Could not start Whisper transcription: {e:?}"),
                         }
 
                         Ok(EventResult::Consumed)
@@ -284,10 +443,8 @@ pub fn create_whisper(app: &mut AppState) -> anyhow::Result<OverlayWindowConfig>
                             return Ok(EventResult::Pass);
                         }
 
-                        if let Some(whisper) = app.whisper_sst.as_mut() {
-                            let _ = whisper
-                                .ptt_end()
-                                .log_err("Could not stop Whisper transcription");
+                        if let Some(stt) = app.stt.as_mut() {
+                            let _ = stt.ptt_end().log_err("Could not stop STT");
                         }
 
                         Ok(EventResult::Consumed)
@@ -353,12 +510,24 @@ pub fn create_whisper(app: &mut AppState) -> anyhow::Result<OverlayWindowConfig>
 
                         Ok(EventResult::Consumed)
                     }),
+                    "::WhisperSetLanguage" => {
+                        let code: Rc<str> = args.next().unwrap_or_default().into();
+                        Box::new(move |common, data, app, state| {
+                            if !test_button(data) || !test_duration(&button, app) {
+                                return Ok(EventResult::Pass);
+                            }
+
+                            state.set_language(common, app, code.clone());
+
+                            Ok(EventResult::Consumed)
+                        })
+                    }
                     "::WhisperUnloadAndClose" => Box::new(move |_common, data, app, _state| {
                         if !test_button(data) || !test_duration(&button, app) {
                             return Ok(EventResult::Pass);
                         }
 
-                        app.whisper_sst = None;
+                        app.stt = None;
                         app.tasks
                             .enqueue(TaskType::Overlay(OverlayTask::ToggleOverlay(
                                 OverlaySelector::Name(WHISPER_NAME.into()),
@@ -390,6 +559,38 @@ pub fn create_whisper(app: &mut AppState) -> anyhow::Result<OverlayWindowConfig>
     panel.state.id_label_progress = panel.parser_state.get_widget_id("label_progress")?;
     panel.state.id_rect_vu_meter = panel.parser_state.get_widget_id("rect_vu_meter")?;
 
+    let btn_language = panel
+        .parser_state
+        .fetch_component_as::<ComponentButton>("btn_language")?;
+    panel.state.btn_language = Some(btn_language.clone());
+
+    let default_language = panel.state.lang_state.borrow().current.clone();
+    if !default_language.is_empty() {
+        let mut common = CallbackDataCommon {
+            state: &panel.layout.state,
+            alterables: &mut panel.layout.alterables,
+        };
+        btn_language.set_text(
+            &mut common,
+            whisper_language_code_translation(&default_language),
+        );
+    }
+
+    let context_menu = panel.context_menu_handle();
+    let context_menu_custom_attribs = panel.context_menu_custom_attribs();
+    let lang_state = panel.state.lang_state.clone();
+
+    btn_language.on_click(Rc::new(move |_common, e: ButtonClickEvent| {
+        let cells = whisper_language_cells(&lang_state.borrow());
+        context_menu.borrow_mut().open(OpenParams {
+            on_custom_attribs: Some(context_menu_custom_attribs.clone()),
+            blueprint: Blueprint::Cells(cells.into()),
+            position: context_menu::Position::Absolute(e.boundary.pos),
+        });
+
+        Ok(())
+    }));
+
     #[cfg(not(feature = "osc"))]
     {
         use wgui::event::{CallbackDataCommon, StyleSetRequest};
@@ -412,15 +613,31 @@ pub fn create_whisper(app: &mut AppState) -> anyhow::Result<OverlayWindowConfig>
 
     let on_label_tick: EventCallback<AppState, WhisperState> =
         Box::new(move |common, data, app, state| {
-            if let Some(whisper_stt) = app.whisper_sst.as_mut()
-                && let Some(text) = whisper_stt.take_transcription()
+            if let Some(stt) = app.stt.as_mut()
+                && let Some(result) = stt.take_transcription()
             {
                 reset_progress_state(common, state);
 
-                let text: Rc<str> = text.into();
-                state.last_transcription = Some(text.clone());
-                let label = data.obj.get_as_mut::<WidgetLabel>().unwrap();
-                label.set_text(common, Translation::from_raw_text_rc(text));
+                match result {
+                    Ok(text) if !text.is_empty() => {
+                        let text: Rc<str> = text.into();
+                        state.last_transcription = Some(text.clone());
+                        let label = data.obj.get_as_mut::<WidgetLabel>().unwrap();
+                        label.set_text(common, Translation::from_raw_text(text));
+                    }
+                    Ok(_) => {}
+                    Err(e) => {
+                        log::error!("STT failed: {e}");
+                        Toast::new(
+                            ToastTopic::System,
+                            None,
+                            Translation::from_raw_text(e.to_string()),
+                        )
+                        .with_timeout(5.)
+                        .with_sound(true)
+                        .submit(app);
+                    }
+                }
             }
             Ok(EventResult::Pass)
         });

@@ -28,6 +28,7 @@ use frame_abi::{
     frame_shell_input as ShellInput,
 };
 use glam::{Affine2, DVec2};
+use std::rc::Rc;
 use std::sync::Arc;
 use std::{
     collections::{BTreeMap, BTreeSet, HashMap, VecDeque},
@@ -237,7 +238,7 @@ pub fn toast(app: &mut AppState, text: String) {
     crate::overlays::toast::Toast::new(
         wlx_common::overlays::ToastTopic::System,
         None,
-        wgui::i18n::Translation::from_raw_text_string(text),
+        wgui::i18n::Translation::from_raw_text(text),
     )
     .with_timeout(1.5)
     .submit(app);
@@ -263,7 +264,10 @@ fn run_embedded() -> anyhow::Result<()> {
         crate::RESTART.store(false, Ordering::Relaxed);
         RUN.fetch_add(1, Ordering::Relaxed);
         use crate::backend::BackendError;
-        match crate::backend::openxr::openxr_run(&args, crate::init_run_params(true)) {
+        match crate::backend::openxr::openxr_run(
+            &args,
+            crate::init_run_params(true, args.session, args.capture_input),
+        ) {
             Ok(()) | Err(BackendError::Shutdown) => break,
             Err(BackendError::Restart)
             | Err(BackendError::OpenXrError(

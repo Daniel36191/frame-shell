@@ -1,9 +1,7 @@
 use std::{marker::PhantomData, rc::Rc};
 
 use wgui::{
-	assets::AssetPathRef,
 	components::button::ComponentButton,
-	globals::WguiGlobals,
 	layout::WidgetID,
 	parser::{Fetchable, ParseDocumentParams, ParserData, ParserState, TemplateParams},
 	task::Tasks,
@@ -11,7 +9,7 @@ use wgui::{
 
 use crate::{
 	frontend::{Frontend, FrontendTask},
-	tab::{Tab, TabType, wivrn::WivrnState},
+	tab::{Tab, wivrn::WivrnState},
 	util::steam_utils::{AppManifest, SteamUtils},
 	views::{ViewTrait, ViewUpdateParams, game_list, running_games_list},
 };
@@ -49,19 +47,11 @@ pub struct TabGames<T> {
 	shown: Option<String>,
 }
 
-fn doc_params(globals: &WguiGlobals) -> ParseDocumentParams<'_> {
-	ParseDocumentParams {
-		globals: globals.clone(),
-		path: AssetPathRef::BuiltIn("gui/tab/games.xml"),
-		extra: Default::default(),
-	}
+fn doc_params() -> ParseDocumentParams<'static> {
+	ParseDocumentParams::builtin("gui/tab/games.xml")
 }
 
 impl<T> Tab<T> for TabGames<T> {
-	fn get_type(&self) -> TabType {
-		TabType::Games
-	}
-
 	fn update(&mut self, frontend: &mut Frontend<T>, time_ms: u32, data: &mut T) -> anyhow::Result<()> {
 		let mut force = false;
 		for task in self.tasks.drain() {
@@ -119,8 +109,7 @@ impl<T> Tab<T> for TabGames<T> {
 
 impl<T> TabGames<T> {
 	pub fn new(frontend: &mut Frontend<T>, parent_id: WidgetID) -> anyhow::Result<Self> {
-		let globals = frontend.layout.state.globals.clone();
-		let state = wgui::parser::parse_from_assets(&doc_params(&globals), &mut frontend.layout, parent_id)?;
+		let state = wgui::parser::parse_from_assets(&doc_params(), &mut frontend.layout, parent_id)?;
 
 		Ok(Self {
 			id_hosts: state.get_widget_id("hosts_root")?,
@@ -160,14 +149,13 @@ impl<T> TabGames<T> {
 		self.view_game_list = Some(game_list::View::new(game_list::Params {
 			executor: frontend.executor.clone(),
 			frontend_tasks: frontend.tasks.clone(),
-			globals: globals.clone(),
+			globals,
 			layout: &mut frontend.layout,
 			parent_id: self.id_game_list,
 			steam_utils: &steam_utils,
 			remote: None,
 		})?);
 		self.view_running_games_list = Some(running_games_list::View::new(running_games_list::Params {
-			globals,
 			layout: &mut frontend.layout,
 			parent_id: self.id_running,
 			steam_utils: &mut steam_utils,
@@ -184,10 +172,9 @@ impl<T> TabGames<T> {
 		params: TemplateParams,
 		host_bar: bool,
 	) -> anyhow::Result<Rc<ComponentButton>> {
-		let globals = frontend.layout.state.globals.clone();
 		let data = self
 			.state
-			.parse_template_only(&doc_params(&globals), name, &mut frontend.layout, parent, params)?;
+			.parse_template_only(&doc_params(), name, &mut frontend.layout, parent, params)?;
 		let button = data
 			.fetch_component_as::<ComponentButton>("btn")
 			.or_else(|_| data.fetch_component_as::<ComponentButton>("btn_connect"))?;
@@ -217,7 +204,7 @@ impl<T> TabGames<T> {
 		}
 		for (cookie, name, icon) in entries {
 			let mut params = TemplateParams::new();
-			params.insert("name", &name);
+			params.insert("name", &*name);
 			params.insert("icon", icon);
 			let button = self.template(frontend, "HostButton", self.id_hosts, params, true)?;
 			button.set_sticky_state(&mut frontend.layout.common(), cookie == self.selected);
@@ -296,7 +283,7 @@ impl<T> TabGames<T> {
 				(format!("Not connected to {}", host.name), true)
 			};
 			let mut params = TemplateParams::new();
-			params.insert("text", &text);
+			params.insert("text", &*text);
 			params.insert("show_connect", if connect { "flex" } else { "none" });
 			let button = self.template(frontend, "NotConnected", self.id_game_list, params, false)?;
 			button.on_click(self.tasks.get_button_click_callback(Task::Connect(host.cookie.clone())));
@@ -343,7 +330,6 @@ impl<T> TabGames<T> {
 		self.running_shown = Some(key);
 		frontend.layout.remove_children(self.id_running);
 		self.running_cells.clear();
-		let globals = frontend.layout.state.globals.clone();
 		let mut rows = Vec::new();
 		for id in steam
 			.as_array()
@@ -401,7 +387,7 @@ impl<T> TabGames<T> {
 			return Ok(());
 		}
 		let heading = self.state.parse_template_only(
-			&doc_params(&globals),
+			&doc_params(),
 			"RunningHeading",
 			&mut frontend.layout,
 			self.id_running,
@@ -410,9 +396,9 @@ impl<T> TabGames<T> {
 		self.running_cells.push(heading);
 		for (template, name, stop, other) in rows {
 			let mut params = TemplateParams::new();
-			params.insert("name", &name);
+			params.insert("name", &*name);
 			let row = self.state.parse_template_only(
-				&doc_params(&globals),
+				&doc_params(),
 				template,
 				&mut frontend.layout,
 				self.id_running,

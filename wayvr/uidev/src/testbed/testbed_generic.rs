@@ -6,18 +6,17 @@ use crate::{
 };
 use glam::Vec2;
 use wgui::{
-	assets::AssetPathRef,
 	components::{
 		Component,
-		button::{ButtonClickCallback, ComponentButton},
+		button::{ButtonClickCallback, ButtonClickEvent, ComponentButton},
 		checkbox::ComponentCheckbox,
 	},
 	drawing::Color,
+	event::CallbackDataCommon,
 	font_config::WguiFontConfig,
 	globals::WguiGlobals,
 	i18n::Translation,
 	layout::{Layout, LayoutParams, LayoutUpdateParams, Widget},
-	palette::WguiColorPalette,
 	parser::{Fetchable, ParseDocumentExtra, ParseDocumentParams, ParserState},
 	taffy::{self, prelude::length},
 	task::Tasks,
@@ -28,12 +27,15 @@ use wgui::{
 		window::{WguiWindow, WguiWindowParams, WguiWindowParamsExtra},
 	},
 };
-use wlx_common::locale::WayVRLangProvider;
+use wlx_common::{locale::WayVRLangProvider, palette::load_palette};
 
 #[derive(Clone)]
 pub enum TestbedTask {
 	ShowPopup,
-	ShowContextMenu(context_menu::Position),
+	ShowContextMenu {
+		pos: context_menu::Position,
+		large: bool, /* large */
+	},
 }
 
 struct Data {
@@ -77,12 +79,8 @@ fn handle_button_click(button: Rc<ComponentButton>, label: Widget, text: &'stati
 }
 
 impl TestbedGeneric {
-	fn doc_params(globals: &'_ WguiGlobals, extra: ParseDocumentExtra) -> ParseDocumentParams<'_> {
-		ParseDocumentParams {
-			globals: globals.clone(),
-			path: AssetPathRef::BuiltIn("gui/various_widgets.xml"),
-			extra,
-		}
+	fn doc_params<'a>(extra: &'a ParseDocumentExtra) -> ParseDocumentParams<'a> {
+		ParseDocumentParams::builtin_extra("gui/various_widgets.xml", extra)
 	}
 
 	pub fn new(assets: Box<assets::Asset>) -> anyhow::Result<Self> {
@@ -94,7 +92,7 @@ impl TestbedGeneric {
 			&lang_provider,
 			&WguiFontConfig::default(),
 			PathBuf::new(), // cwd
-			WguiColorPalette::get_builtin(&palette_name),
+			load_palette(&palette_name),
 		)?;
 
 		let extra = ParseDocumentExtra {
@@ -125,7 +123,8 @@ impl TestbedGeneric {
 		};
 
 		let (layout, parser_state) = wgui::parser::new_layout_from_assets(
-			&TestbedGeneric::doc_params(&globals, extra),
+			&globals,
+			&TestbedGeneric::doc_params(&extra),
 			LayoutParams {
 				resize_to_parent: true,
 				theme: Rc::new(WguiTheme::default()),
@@ -146,6 +145,8 @@ impl TestbedGeneric {
 
 		let button_context_menu =
 			parser_state.fetch_component_as::<ComponentButton>("button_context_menu")?;
+		let button_context_menu_large =
+			parser_state.fetch_component_as::<ComponentButton>("button_context_menu_large")?;
 		let button_click_me = parser_state.fetch_component_as::<ComponentButton>("button_click_me")?;
 		let button = button_click_me.clone();
 		button_click_me.on_click(Rc::new(move |common, _e| {
@@ -171,7 +172,7 @@ impl TestbedGeneric {
 		cb_first.on_toggle(Box::new(move |common, e| {
 			let mut widget = label.cast::<WidgetLabel>()?;
 			let text = format!("checkbox toggle: {}", e.checked);
-			widget.set_text(common, Translation::from_raw_text(&text));
+			widget.set_text(common, Translation::from_raw_text(text));
 			Ok(())
 		}));
 
@@ -193,13 +194,21 @@ impl TestbedGeneric {
 			})
 		});
 
-		button_context_menu.on_click({
+		let get_callback = |large: bool| {
 			let tasks = testbed.tasks.clone();
-			Rc::new(move |_common, m| {
-				tasks.push(TestbedTask::ShowContextMenu(m.boundary.into()));
-				Ok(())
-			})
-		});
+			Rc::new(
+				move |_common: &mut CallbackDataCommon, m: ButtonClickEvent| -> anyhow::Result<()> {
+					tasks.push(TestbedTask::ShowContextMenu {
+						pos: m.boundary.into(),
+						large,
+					});
+					Ok(())
+				},
+			)
+		};
+
+		button_context_menu.on_click(get_callback(false));
+		button_context_menu_large.on_click(get_callback(true));
 
 		Ok(testbed)
 	}
@@ -212,8 +221,8 @@ impl TestbedGeneric {
 	) -> anyhow::Result<()> {
 		match task {
 			TestbedTask::ShowPopup => self.show_popup(params, data)?,
-			TestbedTask::ShowContextMenu(position) => {
-				self.show_context_menu(params, data, position.clone())
+			TestbedTask::ShowContextMenu { pos, large } => {
+				self.show_context_menu(params, data, *pos, *large)
 			}
 		}
 
@@ -254,13 +263,19 @@ impl TestbedGeneric {
 		_params: &mut TestbedUpdateParams,
 		data: &mut Data,
 		position: context_menu::Position,
+		large: bool,
 	) {
 		data.context_menu.open(context_menu::OpenParams {
 			on_custom_attribs: Some(Rc::new(move |custom_attribs| {
 				log::info!("custom attribs {:?}", custom_attribs.pairs);
 			})),
 			blueprint: context_menu::Blueprint::Template {
-				template_name: "my_context_menu".into(),
+				template_name: (if large {
+					"my_context_menu_large"
+				} else {
+					"my_context_menu"
+				})
+				.into(),
 				template_params: Default::default(),
 			},
 			position,
@@ -287,8 +302,23 @@ impl Testbed for TestbedGeneric {
 		let res = data
 			.context_menu
 			.tick(&mut self.layout, &mut self.parser_state)?;
-		if let TickResult::Action(action_name) = res {
-			log::info!("got action: {}", action_name);
+
+		match res {
+			TickResult::None => {}
+			TickResult::Opened => {
+				log::info!("got action: opened")
+			}
+			TickResult::Action(action) => match action {
+				context_menu::Action::Empty => {
+					log::info!("got action: empty");
+				}
+				context_menu::Action::Named(name) => {
+					log::info!("got action: {}", name);
+				}
+				context_menu::Action::Custom(_) => {
+					log::info!("got custom action");
+				}
+			},
 		}
 
 		Ok(())

@@ -111,7 +111,7 @@
 
   <!-- An app with a single icon. -->
   <template name="App">
-    <Button macro="button_style" id="overlay_${idx}" tooltip_str="${name}" _context_name="${name}" _press_left="::OverlayToggle ${name}" _press_right="::ContextMenuOpen menu_app">
+    <Button macro="button_style" id="overlay_${idx}" tooltip_str="${title}" _context_name="${name}" _press_left="::OverlayToggle ${name}" _press_right="::ContextMenuOpen menu_app">
       <sprite width="38" height="38" src="${icon_builtin}" src_ext="${icon}" parent_color="ignore" />
     </Button>
   </template>
@@ -221,7 +221,7 @@
   </blueprint>
 
   <template name="Panel">
-    <Button macro="button_style" id="overlay_${idx}" tooltip_str="${name}" _context_name="${name}" _press_left="::OverlayToggle ${name}" _press_right="::ContextMenuOpen menu_panel">
+    <Button macro="button_style" id="overlay_${idx}" tooltip_str="${title}" _context_name="${name}" _press_left="::OverlayToggle ${name}" _press_right="::ContextMenuOpen menu_panel">
       <sprite width="38" height="38" src="${icon}" />
     </Button>
   </template>
@@ -236,7 +236,7 @@
   </blueprint>
 
   <template name="Mirror">
-    <Button macro="button_style" id="overlay_${idx}" tooltip_str="${name}" _context_name="${name}" _press_left="::OverlayToggle ${name}" _press_right="::ContextMenuOpen menu_mirror">
+    <Button macro="button_style" id="overlay_${idx}" tooltip_str="${title}" _context_name="${name}" _press_left="::OverlayToggle ${name}" _press_right="::ContextMenuOpen menu_mirror">
       <sprite width="38" height="38" src_builtin="@/edit/mirror.svg" />
       <div position="absolute" margin_top="5" margin_left="13">
         <label text="${display}" size="20" weight="bold" parent_color="background" />
@@ -246,7 +246,7 @@
 
   <!-- mirror with a different icon -->
   <template name="Passthru">
-    <Button macro="button_style" id="overlay_${idx}" tooltip_str="${name}" _context_name="${name}" _press_left="::OverlayToggle ${name}" _press_right="::ContextMenuOpen menu_mirror">
+    <Button macro="button_style" id="overlay_${idx}" tooltip_str="${title}" _context_name="${name}" _press_left="::OverlayToggle ${name}" _press_right="::ContextMenuOpen menu_mirror">
       <sprite width="38" height="38" src_builtin="@/icons/landscape.svg" />
       <div position="absolute" margin_top="5" margin_left="13">
         <label text="${display}" size="20" weight="bold" parent_color="background" />

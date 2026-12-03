@@ -15,10 +15,11 @@ use wayvr_ipc::{
 };
 
 use crate::helper::{
-    WayVRClientState, listen_events, wlr_input_capture, wlx_device_haptics, wlx_handsfree, wlx_input_state,
-    wlx_overlay_list, wlx_overlay_set_visible, wlx_panel_modify, wlx_show_hide, wlx_switch_set,
-    wlx_window_attrib_get, wlx_window_attrib_set, wlx_window_state_get, wlx_window_state_set,
-    wvr_process_get, wvr_process_launch, wvr_process_list, wvr_process_terminate,
+    WayVRClientState, listen_events, wlr_input_capture, wlx_device_haptics, wlx_handsfree,
+    wlx_input_state, wlx_overlay_list, wlx_overlay_set_visible, wlx_panel_modify, wlx_panel_reload,
+    wlx_show_hide, wlx_switch_set, wlx_window_attrib_get, wlx_window_attrib_set,
+    wlx_window_state_get, wlx_window_state_set, wvr_process_get, wvr_process_launch,
+    wvr_process_list, wvr_process_terminate,
 };
 
 mod helper;
@@ -160,13 +161,12 @@ async fn run_once(state: &mut WayVRClientState, args: Args) -> anyhow::Result<()
             wvr_process_terminate(state, handle).await;
         }
         Subcommands::ProcessLaunch {
-            exec,
             name,
             env,
             resolution,
             pos,
             icon,
-            args,
+            command,
         } => {
             let env = env.split(",").map(|s| s.to_string()).collect::<Vec<_>>();
             let resolution = resolution
@@ -184,13 +184,12 @@ async fn run_once(state: &mut WayVRClientState, args: Args) -> anyhow::Result<()
 
             wvr_process_launch(
                 state,
-                exec,
+                command,
                 name,
                 env,
                 resolution,
                 pos_mode,
                 icon,
-                args,
                 HashMap::new(),
             )
             .await;
@@ -206,6 +205,9 @@ async fn run_once(state: &mut WayVRClientState, args: Args) -> anyhow::Result<()
         Subcommands::ShowHide => {
             wlx_show_hide(state).await;
         }
+        Subcommands::PanelReload { overlay } => {
+            wlx_panel_reload(state, overlay).await;
+        }
         Subcommands::PanelModify {
             overlay,
             element,
@@ -213,28 +215,28 @@ async fn run_once(state: &mut WayVRClientState, args: Args) -> anyhow::Result<()
         } => {
             let command = match command {
                 SubcommandPanelModify::SetText { text } => {
-                    packet_client::WlxModifyPanelCommand::SetText(text.join(" "))
+                    packet_client::WlxPanelModifyCommand::SetText(text.join(" "))
                 }
                 SubcommandPanelModify::SetColor { hex_color } => {
-                    packet_client::WlxModifyPanelCommand::SetColor(hex_color)
+                    packet_client::WlxPanelModifyCommand::SetColor(hex_color)
                 }
                 SubcommandPanelModify::SetImage { absolute_path } => {
-                    packet_client::WlxModifyPanelCommand::SetImage(absolute_path)
+                    packet_client::WlxPanelModifyCommand::SetImage(absolute_path)
                 }
                 SubcommandPanelModify::SetVisible { visible_0_or_1 } => {
-                    packet_client::WlxModifyPanelCommand::SetVisible(visible_0_or_1 != 0)
+                    packet_client::WlxPanelModifyCommand::SetVisible(visible_0_or_1 != 0)
                 }
                 SubcommandPanelModify::SetStickyState {
                     sticky_state_0_or_1,
-                } => packet_client::WlxModifyPanelCommand::SetStickyState(sticky_state_0_or_1 != 0),
+                } => packet_client::WlxPanelModifyCommand::SetStickyState(sticky_state_0_or_1 != 0),
                 SubcommandPanelModify::SetValue { value } => {
-                    packet_client::WlxModifyPanelCommand::SetValue(value)
+                    packet_client::WlxPanelModifyCommand::SetValue(value)
                 }
                 SubcommandPanelModify::SetHeight { height } => {
-                    packet_client::WlxModifyPanelCommand::SetHeight(height)
+                    packet_client::WlxPanelModifyCommand::SetHeight(height)
                 }
                 SubcommandPanelModify::SetImageData { path } => match std::fs::read(&path) {
-                    Ok(data) => packet_client::WlxModifyPanelCommand::SetImageData(data),
+                    Ok(data) => packet_client::WlxPanelModifyCommand::SetImageData(data),
                     Err(error) => {
                         log::error!("{path}: {error}");
                         return Ok(());
@@ -263,7 +265,7 @@ async fn run_once(state: &mut WayVRClientState, args: Args) -> anyhow::Result<()
 
 /// A command-line interface for WayVR IPC
 #[derive(clap::Parser, Debug)]
-#[command(version, about, long_about = None)]
+#[command(version = get_version(), about, long_about = None)]
 struct Args {
     /// The command to run
     #[command(subcommand)]
@@ -337,17 +339,17 @@ enum Subcommands {
         /// Environment variables, separated by comma
         #[arg(short, long, default_value = "")]
         env: String,
-        /// Executable to run
-        exec: String,
-        #[arg(default_value = "1920x1080")]
+        #[arg(short, long, default_value = "1920x1080")]
         resolution: String,
         /// Default positioning
+        #[arg(short, long, default_value = "anchored")]
         pos: PosModeEnum,
         /// Absolute path to the app icon
+        #[arg(short, long, default_value = "")]
         icon: Option<String>,
-        /// Arguments to pass to executable
-        #[arg(default_value = "")]
-        args: String,
+        /// Executable and optional arguments
+        #[arg(required = true, num_args = 1..)]
+        command: Vec<String>,
     },
     /// Trigger haptics on the user's controller
     Haptics {
@@ -362,6 +364,10 @@ enum Subcommands {
     },
     /// Toggle overlay show or hide
     ShowHide,
+    /// Reload panel XML
+    PanelReload {
+        overlay: String,
+    },
     /// Apply a modification to a panel element
     PanelModify {
         /// The name of the overlay (XML file name without extension)
@@ -689,4 +695,20 @@ enum SubcommandPanelModify {
     /// Send an image file (svg, gif, png, jpeg or webp) as the content of a <sprite> or <image>; the file is read
     /// here, so it works from another machine
     SetImageData { path: String },
+}
+
+#[must_use]
+pub fn get_version() -> String {
+    format!(
+        "{}{}",
+        git_version::git_version!(
+            args = ["--tags", "--always", "--abbrev=8", "--dirty=.dirty"],
+            fallback = concat!(env!("CARGO_PKG_VERSION"), "-unknown"),
+        ),
+        if std::env::var("APPDIR").is_ok() {
+            " (AppImage)"
+        } else {
+            ""
+        }
+    )
 }

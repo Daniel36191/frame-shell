@@ -49,9 +49,8 @@ pub enum HandsfreeParams {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct WvrProcessLaunchParams {
 	pub name: String,
-	pub exec: String,
+	pub argv: Vec<String>,
 	pub env: Vec<String>,
-	pub args: String,
 	pub icon: Option<String>,
 	pub resolution: [u32; 2],
 	pub pos_mode: PositionMode,
@@ -76,7 +75,7 @@ pub struct WlxHapticsParams {
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
-pub enum WlxModifyPanelCommand {
+pub enum WlxPanelModifyCommand {
 	SetText(String),
 	SetColor(String),
 	SetImage(String),
@@ -106,10 +105,15 @@ mod base64_bytes {
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
-pub struct WlxModifyPanelParams {
+pub struct WlxPanelReloadParams {
+	pub overlay: String,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct WlxPanelModifyParams {
 	pub overlay: String,
 	pub element: String,
-	pub command: WlxModifyPanelCommand,
+	pub command: WlxPanelModifyCommand,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -243,7 +247,8 @@ pub enum PacketClient {
 	WvrProcessTerminate(packet_server::WvrProcessHandle),
 	WvrInputCapture(bool),
 	WlxInputState(Serial),
-	WlxModifyPanel(WlxModifyPanelParams),
+	WlxPanelReload(WlxPanelReloadParams),
+	WlxPanelModify(WlxPanelModifyParams),
 	WlxDeviceHaptics(usize, WlxHapticsParams),
 	WlxShowHide,
 	WlxSwitchSet(Option<usize>),

@@ -2,7 +2,6 @@ use std::{collections::HashMap, rc::Rc, str::FromStr};
 use strum::VariantNames;
 use wayvr_ipc::packet_client::{PositionMode, WvrProcessLaunchParams};
 use wgui::{
-	assets::AssetPathRef,
 	components::{
 		ComponentTrait, button::ComponentButton, checkbox::ComponentCheckbox, radio_group::ComponentRadioGroup,
 	},
@@ -14,7 +13,9 @@ use wgui::{
 	widget::label::WidgetLabel,
 };
 use wlx_common::{
-	config::{AppCompositorMode, AppOrientationMode, AppPosMode, AppResMode, GeneralConfig, PinnedApp},
+	config::{
+		AppCompositorMode, AppOrientationMode, AppPosMode, AppResMode, DefaultPositioning, GeneralConfig, PinnedApp,
+	},
 	dash_interface::BoxDashInterface,
 	desktop_finder::DesktopEntry,
 };
@@ -51,12 +52,16 @@ struct LaunchParams<'a, T> {
 }
 
 pub struct View {
-	#[allow(dead_code)]
-	state: ParserState,
-	entry: DesktopEntry,
+	_state: ParserState,
+	entry: Rc<DesktopEntry>,
 	tasks: Tasks<Task>,
 	frontend_tasks: FrontendTasks,
 	globals: WguiGlobals,
+
+	compositor_mode: AppCompositorMode,
+	pos_mode: AppPosMode,
+	res_mode: AppResMode,
+	orientation_mode: AppOrientationMode,
 
 	#[allow(dead_code)]
 	radio_compositor: Rc<ComponentRadioGroup>,
@@ -64,11 +69,6 @@ pub struct View {
 	radio_res: Rc<ComponentRadioGroup>,
 	#[allow(dead_code)]
 	radio_orientation: Rc<ComponentRadioGroup>,
-
-	compositor_mode: AppCompositorMode,
-	pos_mode: AppPosMode,
-	res_mode: AppResMode,
-	orientation_mode: AppOrientationMode,
 
 	pinned_app: Option<PinnedApp>,
 
@@ -80,7 +80,7 @@ pub struct View {
 
 pub struct Params<'a> {
 	pub globals: &'a WguiGlobals,
-	pub entry: DesktopEntry,
+	pub entry: Rc<DesktopEntry>,
 	pub layout: &'a mut Layout,
 	pub parent_id: WidgetID,
 	pub config: &'a GeneralConfig,
@@ -98,13 +98,8 @@ impl ViewTrait for View {
 
 impl View {
 	pub fn new(params: Params) -> anyhow::Result<Self> {
-		let doc_params = &ParseDocumentParams {
-			globals: params.globals.clone(),
-			path: AssetPathRef::BuiltIn("gui/view/app_launcher.xml"),
-			extra: Default::default(),
-		};
-
-		let mut state = wgui::parser::parse_from_assets(doc_params, params.layout, params.parent_id)?;
+		let doc_params = ParseDocumentParams::builtin("gui/view/app_launcher.xml");
+		let mut state = wgui::parser::parse_from_assets(&doc_params, params.layout, params.parent_id)?;
 
 		let radio_compositor = state.fetch_component_as::<ComponentRadioGroup>("radio_compositor")?;
 		let radio_res = state.fetch_component_as::<ComponentRadioGroup>("radio_res")?;
@@ -119,10 +114,8 @@ impl View {
 		{
 			let mut label_exec = state.fetch_widget_as::<WidgetLabel>(&params.layout.state, "label_exec")?;
 
-			label_exec.set_text_simple(
-				&mut params.globals.get(),
-				Translation::from_raw_text_string(format!("{} {}", params.entry.exec_path, params.entry.exec_args)),
-			);
+			let command = shell_words::join(params.entry.exec_argv.iter().map(|x| x.as_ref()));
+			label_exec.set_text_simple(&mut params.globals.get(), Translation::from_raw_text(command));
 		}
 
 		let tasks = Tasks::new();
@@ -144,9 +137,9 @@ impl View {
 		// app icon
 		if let Some(icon_path) = &params.entry.icon_path {
 			let mut template_params = TemplateParams::new();
-			template_params.insert("path", icon_path);
+			template_params.insert("path", &**icon_path);
 			state.instantiate_template(
-				doc_params,
+				&doc_params,
 				"ApplicationIcon",
 				params.layout,
 				id_icon_parent,
@@ -168,7 +161,12 @@ impl View {
 		// TODO: configurable defaults ?
 		let mut res_mode = AppResMode::Res1080;
 		let mut orientation_mode = AppOrientationMode::Wide;
-		let pos_mode = AppPosMode::Anchored;
+
+		let pos_mode = match params.config.default_positioning {
+			DefaultPositioning::Floating => AppPosMode::Floating,
+			DefaultPositioning::Anchored => AppPosMode::Anchored,
+			DefaultPositioning::Static => AppPosMode::Static,
+		};
 
 		if let Some(pinned_app) = &params.pinned_app {
 			res_mode = pinned_app.res_mode;
@@ -274,15 +272,12 @@ impl View {
 
 		label_title.set_text_simple(
 			&mut params.globals.get(),
-			Translation::from_raw_text(&params.entry.app_name),
+			Translation::from_raw_text(params.entry.app_name.clone()),
 		);
 
 		Ok(Self {
-			state,
+			_state: state,
 			tasks,
-			radio_compositor,
-			radio_res,
-			radio_orientation,
 			compositor_mode,
 			pos_mode,
 			res_mode,
@@ -294,6 +289,9 @@ impl View {
 			on_close_request: Some(params.on_close_request),
 			on_app_pins_changed: Some(params.on_app_pins_changed),
 			pinned_app: params.pinned_app,
+			radio_compositor,
+			radio_res,
+			radio_orientation,
 		})
 	}
 
@@ -388,7 +386,7 @@ impl View {
 		let Err(e) = View::launch(params) else { return };
 
 		let str_failed = globals.i18n().translate("FAILED_TO_LAUNCH_APPLICATION");
-		frontend_tasks.push(FrontendTask::PushToast(Translation::from_raw_text_string(format!(
+		frontend_tasks.push(FrontendTask::PushToast(Translation::from_raw_text(format!(
 			"{} {:?}",
 			str_failed, e
 		))));
@@ -406,14 +404,19 @@ impl View {
 			env.push("ELECTRON_OZONE_PLATFORM_HINT=wayland".into());
 		}
 
-		let args = match params.compositor_mode {
-			AppCompositorMode::Cage => format!("-- {} {}", params.application.exec_path, params.application.exec_args),
-			AppCompositorMode::Native => params.application.exec_args.to_string(),
-		};
-
-		let exec = match params.compositor_mode {
-			AppCompositorMode::Cage => "cage".to_string(),
-			AppCompositorMode::Native => params.application.exec_path.to_string(),
+		let argv = match params.compositor_mode {
+			AppCompositorMode::Cage => ["cage", "--"]
+				.iter()
+				.copied()
+				.chain(params.application.exec_argv.iter().map(|x| x.as_ref()))
+				.map(|x| x.to_string())
+				.collect::<Vec<_>>(),
+			AppCompositorMode::Native => params
+				.application
+				.exec_argv
+				.iter()
+				.map(|x| x.to_string())
+				.collect::<Vec<_>>(),
 		};
 
 		let pos_mode = match params.pos_mode {
@@ -423,7 +426,7 @@ impl View {
 		};
 
 		let mut userdata = HashMap::new();
-		userdata.insert("desktop-entry".to_string(), serde_json::to_string(params.application)?);
+		userdata.insert("desktop-entry".into(), serde_json::to_string(params.application)?);
 
 		let resolution = Self::calculate_resolution(params.res_mode, params.orientation_mode);
 
@@ -432,12 +435,11 @@ impl View {
 			params.auto_start,
 			WvrProcessLaunchParams {
 				env,
-				exec,
+				argv,
 				name: params.application.app_name.to_string(),
-				args,
 				resolution,
 				pos_mode,
-				icon: params.application.icon_path.as_ref().map(|x| x.as_ref().to_string()),
+				icon: params.application.icon_path.as_deref().map(String::from),
 				userdata,
 			},
 		)?;
@@ -486,7 +488,7 @@ impl View {
 pub fn mount_popup(
 	frontend_tasks: FrontendTasks,
 	globals: WguiGlobals,
-	entry: DesktopEntry,
+	entry: Rc<DesktopEntry>,
 	popup: PopupHolder<View>,
 	on_app_pins_changed: Box<dyn Fn()>,
 	pinned_app: Option<PinnedApp>,
@@ -494,7 +496,7 @@ pub fn mount_popup(
 	frontend_tasks
 		.clone()
 		.push(FrontendTask::MountPopupOnce(MountPopupOnceParams::new(
-			Translation::from_raw_text(&entry.app_name),
+			Translation::from_raw_text(entry.app_name.clone()),
 			Box::new(move |data| {
 				let on_close_request = popup.get_close_callback(data.layout);
 				let view = View::new(Params {

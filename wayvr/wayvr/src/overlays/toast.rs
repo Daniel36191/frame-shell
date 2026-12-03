@@ -1,10 +1,9 @@
 use std::{
-    cell::Cell,
     collections::VecDeque,
-    rc::Rc,
+    num::NonZeroU32,
     sync::{
         Arc, LazyLock,
-        atomic::{AtomicU64, Ordering},
+        atomic::{AtomicU32, Ordering},
     },
     time::Instant,
 };
@@ -35,14 +34,34 @@ use crate::{
 };
 
 pub static TOAST_NAME: LazyLock<Arc<str>> = LazyLock::new(|| "toast".into());
-static TOAST_ID_COUNTER: AtomicU64 = AtomicU64::new(0);
+
+// FIXME: workaround until a notifications history panel is implemented
+const MAX_QUEUED_TOASTS: usize = 5;
+
+// D-bus notification IDs are non-null u32
+static TOAST_ID_COUNTER: AtomicU32 = AtomicU32::new(1);
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub struct ToastId(u64);
+pub struct ToastId(NonZeroU32);
 
 impl ToastId {
     fn next() -> Self {
-        Self(TOAST_ID_COUNTER.fetch_add(1, Ordering::Relaxed))
+        loop {
+            if let Some(id) = NonZeroU32::new(TOAST_ID_COUNTER.fetch_add(1, Ordering::Relaxed)) {
+                return Self(id);
+            }
+        }
+    }
+
+    pub const fn from_u32(id: u32) -> Option<Self> {
+        match NonZeroU32::new(id) {
+            Some(id) => Some(Self(id)),
+            None => None,
+        }
+    }
+
+    pub const fn as_u32(self) -> u32 {
+        self.0.get()
     }
 }
 
@@ -75,19 +94,47 @@ pub struct ToastQueue {
     queue: VecDeque<BakedToast>,
     current: Option<BakedToast>,
     current_remaining: f32,
-    /// The shown toast is paused by gaze, so its queue slot is too
-    current_paused: Rc<Cell<bool>>,
+    pub gaze_paused: bool,
 }
 
 impl ToastQueue {
     pub fn current_id(&self) -> Option<ToastId> {
         self.current.as_ref().map(|t| t.id)
     }
+
+    fn push(&mut self, toast: BakedToast, front: bool) {
+        if self.queue.len() >= MAX_QUEUED_TOASTS {
+            self.queue.pop_front();
+        }
+
+        if front {
+            self.queue.push_front(toast);
+        } else {
+            self.queue.push_back(toast);
+        }
+    }
 }
 
 pub fn toast_enqueue(app: &mut AppState, toast: BakedToast) {
     let queue = &mut app.toast_queue;
     let params = toast.params.clone();
+
+    if let Some(existing) = queue.queue.iter_mut().find(|entry| entry.id == toast.id) {
+        *existing = toast;
+        return;
+    }
+
+    if queue.current_id() == Some(toast.id) {
+        queue.current_remaining = params.timeout;
+        queue.current = Some(toast);
+        queue
+            .current
+            .as_ref()
+            .unwrap()
+            .clone()
+            .submit_at(app, Instant::now());
+        return;
+    }
 
     // nothing currently showing, display immediately
     if queue.current.is_none() {
@@ -108,7 +155,7 @@ pub fn toast_enqueue(app: &mut AppState, toast: BakedToast) {
         if let Some(current_toast) = queue.current.take() {
             let mut restored = current_toast;
             restored.params.timeout = queue.current_remaining.max(3.0);
-            queue.queue.push_front(restored);
+            queue.push(restored, true);
         }
 
         // display the priority toast
@@ -122,12 +169,28 @@ pub fn toast_enqueue(app: &mut AppState, toast: BakedToast) {
             .submit_at(app, Instant::now());
     } else {
         // queue non-priority toast
-        queue.queue.push_back(toast);
+        queue.push(toast, false);
     }
 }
 
-pub fn toast_tick(app: &mut AppState, delta: f32) {
+pub fn toast_close(app: &mut AppState, id: ToastId) {
     let queue = &mut app.toast_queue;
+    if let Some(index) = queue.queue.iter().position(|entry| entry.id == id) {
+        queue.queue.remove(index);
+    } else if queue.current_id() == Some(id) {
+        queue.current = None;
+        queue.current_remaining = 0.0;
+        app.tasks
+            .enqueue(TaskType::Overlay(OverlayTask::Drop(OverlaySelector::Name(
+                TOAST_NAME.clone(),
+            ))));
+    }
+}
+
+pub fn toast_tick(app: &mut AppState, delta: f32) -> Option<ToastId> {
+    let queue = &mut app.toast_queue;
+    let gaze_paused = queue.gaze_paused;
+    queue.gaze_paused = false;
 
     if queue.current.is_none() {
         // no current toast, try to pop from queue
@@ -142,17 +205,18 @@ pub fn toast_tick(app: &mut AppState, delta: f32) {
                 .clone()
                 .submit_at(app, Instant::now());
         }
-        return;
+        return None;
     }
 
-    if !queue.current_paused.get() {
+    if !gaze_paused {
         queue.current_remaining -= delta;
     }
 
     if queue.current_remaining <= 0.0 {
-        // OverlayWindowManager handles the actual drop
-        queue.current = None;
+        return queue.current.take().map(|toast| toast.id);
     }
+
+    None
 }
 
 #[allow(dead_code)]
@@ -270,6 +334,15 @@ impl BakedToast {
         &self.body_raw
     }
 
+    pub const fn id(&self) -> ToastId {
+        self.id
+    }
+
+    pub const fn with_id(mut self, id: ToastId) -> Self {
+        self.id = id;
+        self
+    }
+
     pub fn submit(self, app: &mut AppState) -> ToastId {
         let id = self.id;
         toast_enqueue(app, self);
@@ -316,6 +389,9 @@ fn new_toast(toast: BakedToast, app: &mut AppState) -> Option<OverlayWindowConfi
     let (spawn_point, spawn_rotation, positioning) = match current_method {
         ToastDisplayMethod::Hide => {
             log::debug!("Not showing toast: filtered out");
+            if app.toast_queue.current_id() == Some(toast.id) {
+                app.toast_queue.current = None;
+            }
             return None;
         }
         ToastDisplayMethod::Center => (
@@ -341,8 +417,8 @@ fn new_toast(toast: BakedToast, app: &mut AppState) -> Option<OverlayWindowConfi
             0.0
         };
 
-    let title = Translation::from_raw_text(&toast.title_raw);
-    let body = Translation::from_raw_text(&toast.body_raw);
+    let title = Translation::from_raw_text(toast.title_raw.as_ref());
+    let body = Translation::from_raw_text(toast.body_raw.as_ref());
 
     let on_custom_id: OnCustomIdFunc<()> =
         Box::new(move |id, widget, _doc_params, layout, _parser_state, ()| {
@@ -390,8 +466,6 @@ fn new_toast(toast: BakedToast, app: &mut AppState) -> Option<OverlayWindowConfi
     let paused_border_color = WguiColorName::Tertiary.to_wgui_color();
     let mut last_progress = 1.0;
     let mut paused_border_mix = 0.0f32;
-    let queue_paused = app.toast_queue.current_paused.clone();
-    queue_paused.set(false);
 
     panel.on_lifetime_update = Some(Box::new(move |panel, update| {
         let progress = update.progress();
@@ -403,7 +477,6 @@ fn new_toast(toast: BakedToast, app: &mut AppState) -> Option<OverlayWindowConfi
             last_progress = progress;
         }
 
-        queue_paused.set(update.paused && update.remaining > 0.0);
         let target_mix = if update.paused { 1.0 } else { 0.0 };
         let fade_duration = (0.25 * panel.layout.state.theme.animation_mult).max(0.001);
         let step = update.elapsed / fade_duration;
@@ -507,12 +580,14 @@ fn new_toast(toast: BakedToast, app: &mut AppState) -> Option<OverlayWindowConfi
             ),
             ..OverlayWindowState::default()
         },
-        lifetime: Some(OverlayLifetime::new(
-            toast.params.timeout,
-            fade_duration,
-            toast.params.opacity,
-            true,
-        )),
+        lifetime: toast.params.timeout.is_finite().then(|| {
+            OverlayLifetime::new(
+                toast.params.timeout,
+                fade_duration,
+                toast.params.opacity,
+                true,
+            )
+        }),
         global: true,
         z_order: Z_ORDER_TOAST,
         show_on_spawn: true,

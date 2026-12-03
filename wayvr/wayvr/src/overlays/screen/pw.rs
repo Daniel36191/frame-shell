@@ -1,6 +1,5 @@
 use std::{
     any::Any,
-    collections::HashMap,
     rc::Rc,
     sync::Arc,
     time::{Duration, Instant},
@@ -9,7 +8,7 @@ use std::{
 use glam::Vec2;
 use wgui::{
     event::CallbackDataCommon, i18n::Translation, log::LogErr, parser::Fetchable,
-    widget::label::WidgetLabel,
+    rcstrmap::RcStrMap, widget::label::WidgetLabel,
 };
 use wlx_capture::{
     WlxCapture,
@@ -32,7 +31,6 @@ use crate::{
         toast::Toast,
     },
     state::{AppState, save_pw_token_config},
-    subsystem::dbus::DbusConnector,
     windowing::{
         OverlaySelector,
         backend::{DummyBackend, OverlayBackend},
@@ -172,9 +170,9 @@ impl ScreenCastBackend {
         }
 
         let panel_params = NewGuiPanelParams {
-            extra_vars: HashMap::from([
-                ("name".into(), name.as_ref().into()),
-                ("description".into(), description.as_ref().into()),
+            extra_vars: RcStrMap::from([
+                ("name", name.as_ref()),
+                ("description", description.as_ref()),
             ]),
             ..Default::default()
         };
@@ -322,7 +320,7 @@ fn check(mut par: CheckParams, finalize_fn: ScreenCastFinalizeFn) {
                 log::info!("{}: PipeWire node selected: {}", par.name, node_id);
 
                 if let Some(id) = par.notify_id.take() {
-                    let _ = DbusConnector::notify_close(id);
+                    let _ = par.app.dbus.notify_close(id);
                 }
 
                 let pw_tokens_copy = par.app.session.pw_tokens.clone();
@@ -370,8 +368,11 @@ fn check(mut par: CheckParams, finalize_fn: ScreenCastFinalizeFn) {
                                 format!("{} {}", par.name, par.description).as_str(),
                             ),
                         );
-                        par.notify_id =
-                            DbusConnector::notify_send("WayVR", &text, 1, 30000, 0, true).ok();
+                        par.notify_id = par
+                            .app
+                            .dbus
+                            .notify_send("WayVR", &text, 1, 30000, 0, true)
+                            .ok();
                     }
                     1
                 } else {
@@ -412,7 +413,7 @@ fn check(mut par: CheckParams, finalize_fn: ScreenCastFinalizeFn) {
             }
             ScreenCastResult::Failed(ref e) => {
                 if let Some(id) = par.notify_id.take() {
-                    let _ = DbusConnector::notify_close(id);
+                    let _ = par.app.dbus.notify_close(id);
                 }
 
                 update_status_hack(&par.name, &par.description, &new_result, par.app);
@@ -423,7 +424,7 @@ fn check(mut par: CheckParams, finalize_fn: ScreenCastFinalizeFn) {
                     Some(Translation::from_translation_key(
                         "TOAST.TITLE_SCREENCAST_FAIL",
                     )),
-                    Translation::from_raw_text_string(format!("{e}")),
+                    Translation::from_raw_text(format!("{e}")),
                 )
                 .submit(par.app);
             }

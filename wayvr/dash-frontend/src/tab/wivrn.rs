@@ -8,9 +8,7 @@ use std::{
 
 use serde_json::Value;
 use wgui::{
-	assets::AssetPathRef,
 	components::{button::ComponentButton, checkbox::ComponentCheckbox, slider::ComponentSlider},
-	globals::WguiGlobals,
 	i18n::Translation,
 	layout::{Layout, WidgetID},
 	parser::{Fetchable, ParseDocumentParams, ParserData, ParserState, TemplateParams},
@@ -20,7 +18,7 @@ use wgui::{
 
 use crate::{
 	frontend::{Frontend, FrontendTask},
-	tab::{Tab, TabType},
+	tab::Tab,
 	util::wgui_simple,
 };
 
@@ -167,19 +165,11 @@ struct Settings {
 	data: ParserData,
 }
 
-fn doc_params(globals: &WguiGlobals) -> ParseDocumentParams<'_> {
-	ParseDocumentParams {
-		globals: globals.clone(),
-		path: AssetPathRef::BuiltIn("gui/tab/wivrn.xml"),
-		extra: Default::default(),
-	}
+fn doc_params() -> ParseDocumentParams<'static> {
+	ParseDocumentParams::builtin("gui/tab/wivrn.xml")
 }
 
 impl<T> Tab<T> for TabWivrn<T> {
-	fn get_type(&self) -> TabType {
-		TabType::Wivrn
-	}
-
 	fn update(&mut self, frontend: &mut Frontend<T>, _time_ms: u32, data: &mut T) -> anyhow::Result<()> {
 		let mut dirty = false;
 		for task in self.tasks.drain() {
@@ -259,7 +249,7 @@ impl<T> Tab<T> for TabWivrn<T> {
 			let stream = std::mem::take(&mut state.stream);
 			let can_refresh = self.pending_setting.is_none() && !dragging && self.confirm_forget.is_none();
 			if dirty || (can_refresh && self.page_state.as_ref() != Some(&state)) {
-				self.rebuild(&mut frontend.layout, &frontend.globals, &state)?;
+				self.rebuild(&mut frontend.layout, &state)?;
 				self.page_state = Some(state);
 			}
 			// The live state is the presenting PC's; other PCs show theirs as of the page
@@ -280,8 +270,7 @@ impl<T> Tab<T> for TabWivrn<T> {
 
 impl<T> TabWivrn<T> {
 	pub fn new(frontend: &mut Frontend<T>, parent_id: WidgetID) -> anyhow::Result<Self> {
-		let globals = frontend.layout.state.globals.clone();
-		let state = wgui::parser::parse_from_assets(&doc_params(&globals), &mut frontend.layout, parent_id)?;
+		let state = wgui::parser::parse_from_assets(&doc_params(), &mut frontend.layout, parent_id)?;
 		Ok(Self {
 			id_hosts: state.get_widget_id("hosts_root")?,
 			id_content: state.get_widget_id("content")?,
@@ -302,14 +291,13 @@ impl<T> TabWivrn<T> {
 	fn template(
 		&mut self,
 		layout: &mut Layout,
-		globals: &WguiGlobals,
 		name: &str,
 		parent: WidgetID,
 		params: TemplateParams,
 	) -> anyhow::Result<usize> {
 		let data = self
 			.state
-			.parse_template_only(&doc_params(globals), name, layout, parent, params)?;
+			.parse_template_only(&doc_params(), name, layout, parent, params)?;
 		self.cells.push(data);
 		Ok(self.cells.len() - 1)
 	}
@@ -318,7 +306,7 @@ impl<T> TabWivrn<T> {
 		self.cells[cell].fetch_component_as::<ComponentButton>(id)
 	}
 
-	fn rebuild(&mut self, layout: &mut Layout, globals: &WguiGlobals, wivrn: &WivrnState) -> anyhow::Result<()> {
+	fn rebuild(&mut self, layout: &mut Layout, wivrn: &WivrnState) -> anyhow::Result<()> {
 		layout.remove_children(self.id_hosts);
 		layout.remove_children(self.id_content);
 		self.cells.clear();
@@ -351,9 +339,9 @@ impl<T> TabWivrn<T> {
 
 		for host in &wivrn.hosts {
 			let mut params = TemplateParams::new();
-			params.insert("name", &host.name);
-			params.insert("detail", &host.hostname);
-			let cell = self.template(layout, globals, "HostButton", self.id_hosts, params)?;
+			params.insert("name", &*host.name);
+			params.insert("detail", &*host.hostname);
+			let cell = self.template(layout, "HostButton", self.id_hosts, params)?;
 			let button = self.button(cell, "btn")?;
 			button.set_sticky_state_immediate(&mut layout.common(), host.cookie == selected);
 			button.on_click(self.tasks.get_button_click_callback(Task::Select(host.cookie.clone())));
@@ -372,9 +360,9 @@ impl<T> TabWivrn<T> {
 		let can_connect = !active && host.compatible;
 
 		let mut params = TemplateParams::new();
-		params.insert("name", &host.name);
-		params.insert("hostname", &host.hostname);
-		params.insert("status", &status);
+		params.insert("name", &*host.name);
+		params.insert("hostname", &*host.hostname);
+		params.insert("status", &*status);
 		params.insert("show_connect", if can_connect { "flex" } else { "none" });
 		params.insert("connect_label", "Connect");
 		params.insert(
@@ -411,7 +399,7 @@ impl<T> TabWivrn<T> {
 				"Auto-connect: off"
 			},
 		);
-		let page = self.template(layout, globals, "HostPage", self.id_content, params)?;
+		let page = self.template(layout, "HostPage", self.id_content, params)?;
 		self.button(page, "btn_connect")?.on_click(
 			self
 				.tasks
@@ -433,8 +421,8 @@ impl<T> TabWivrn<T> {
 		if host.connection == "pin" {
 			let shown: String = wivrn.pin_typed.chars().chain(std::iter::repeat('-')).take(6).collect();
 			let mut params = TemplateParams::new();
-			params.insert("pin", &shown);
-			let pad = self.template(layout, globals, "PinPad", self.id_content, params)?;
+			params.insert("pin", &*shown);
+			let pad = self.template(layout, "PinPad", self.id_content, params)?;
 			let rows = self.cells[pad].get_widget_id("rows")?;
 			for keys in [
 				["1", "2", "3"],
@@ -442,12 +430,12 @@ impl<T> TabWivrn<T> {
 				["7", "8", "9"],
 				["Del", "0", "Cancel"],
 			] {
-				let row = self.template(layout, globals, "PinRow", rows, TemplateParams::new())?;
+				let row = self.template(layout, "PinRow", rows, TemplateParams::new())?;
 				let row = self.cells[row].get_widget_id("row")?;
 				for key in keys {
 					let mut params = TemplateParams::new();
 					params.insert("label", key);
-					let cell = self.template(layout, globals, "PinKey", row, params)?;
+					let cell = self.template(layout, "PinKey", row, params)?;
 					let command = match key {
 						"Del" => "pin_back".to_owned(),
 						"Cancel" => "pin_cancel".to_owned(),
@@ -460,14 +448,13 @@ impl<T> TabWivrn<T> {
 			}
 		}
 
-		self.stream_settings(layout, globals, &host.cookie, &host.settings, wivrn.game_running(host))?;
+		self.stream_settings(layout, &host.cookie, &host.settings, wivrn.game_running(host))?;
 		Ok(())
 	}
 
 	fn stream_settings(
 		&mut self,
 		layout: &mut Layout,
-		globals: &WguiGlobals,
 		cookie: &Rc<str>,
 		settings: &Value,
 		game_running: bool,
@@ -488,11 +475,11 @@ impl<T> TabWivrn<T> {
 			.is_none_or(|shown| shown.cookie != *cookie || shown.limits != (max_bitrate, max_foveation))
 		{
 			let mut params = TemplateParams::new();
-			params.insert_str("max_bitrate", format!("{}", max_bitrate / 1_000_000));
-			params.insert_str("max_foveation", max_foveation.to_string());
+			params.insert("max_bitrate", format!("{}", max_bitrate / 1_000_000));
+			params.insert("max_foveation", max_foveation.to_string());
 			layout.remove_children(self.id_settings);
 			let data = self.state.parse_template_only(
-				&doc_params(globals),
+				&doc_params(),
 				"StreamSettings",
 				layout,
 				self.id_settings,
@@ -667,7 +654,7 @@ impl<T> TabWivrn<T> {
 		] {
 			let mut common = layout.common();
 			let mut label = settings.data.fetch_widget_as::<WidgetLabel>(common.state, id)?;
-			label.set_text(&mut common, Translation::from_raw_text_string(text));
+			label.set_text(&mut common, Translation::from_raw_text(text));
 		}
 		Ok(())
 	}

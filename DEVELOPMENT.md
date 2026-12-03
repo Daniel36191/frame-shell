@@ -144,8 +144,8 @@ Once the host runtime change is committed and pushed, update the pinned dependen
 
 ## Upstream and checks
 
-WiVRn and WayVR are Git subtrees (squashed imports of upstream WiVRn and the WayVR fork), so their source is in a
-normal clone.
+WiVRn and WayVR are Git subtrees (squashed imports of upstream releases), so their source is in a normal clone. Update
+one to a release with `git subtree merge --prefix wayvr --squash <release commit>` (likewise `wivrn`).
 
 Validate host changes with `just build-host`, headset changes with `just build-headset`, and protocol changes with
 both. Runtime changes belong in frame-monado. Deployment checks dynamic dependencies before replacing binaries.

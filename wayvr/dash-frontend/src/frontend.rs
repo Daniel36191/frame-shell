@@ -62,7 +62,6 @@ pub struct Frontend<T> {
 	// single-threaded async runtime executor
 	pub executor: AsyncExecutor,
 
-	#[allow(dead_code)]
 	state: ParserState,
 
 	current_tab: Option<Box<dyn Tab<T>>>,
@@ -131,6 +130,7 @@ pub enum FrontendTask {
 	ShowAudioSettings,
 	AudioControl(AudioControl),
 	RecenterPlayspace,
+	ResetSpaceDrag,
 	PushToast(Translation),
 	PlaySound(SoundType),
 	OpenURL(Rc<str>),
@@ -177,11 +177,8 @@ impl<T: 'static> Frontend<T> {
 		)?;
 
 		let (layout, state) = wgui::parser::new_layout_from_assets(
-			&ParseDocumentParams {
-				globals: globals.clone(),
-				path: AssetPathRef::BuiltIn("gui/dashboard.xml"),
-				extra: Default::default(),
-			},
+			&globals,
+			&ParseDocumentParams::builtin("gui/dashboard.xml"),
 			LayoutParams {
 				resize_to_parent: true,
 				theme: params.theme,
@@ -375,7 +372,7 @@ impl<T: 'static> Frontend<T> {
 				format!("{hours:02}:{minutes:02}")
 			};
 
-			label.set_text(&mut common, Translation::from_raw_text(&text));
+			label.set_text(&mut common, Translation::from_raw_text(text));
 		}
 
 		Ok(())
@@ -429,6 +426,7 @@ impl<T: 'static> Frontend<T> {
 			FrontendTask::ShowAudioSettings => self.action_show_audio_settings()?,
 			FrontendTask::AudioControl(control) => self.interface.headset_audio_control(params.data, control),
 			FrontendTask::RecenterPlayspace => self.action_recenter_playspace(params.data)?,
+			FrontendTask::ResetSpaceDrag => self.action_reset_space_drag(params.data)?,
 			FrontendTask::PushToast(content) => self.toast_manager.push(content),
 			FrontendTask::PlaySound(sound_type) => self.queue_play_sound(sound_type),
 			FrontendTask::HideDashboard => self.action_hide_dashboard(params.data),
@@ -592,6 +590,12 @@ impl<T: 'static> Frontend<T> {
 			&self.state.fetch_component_as::<ComponentButton>("btn_recenter")?,
 			FrontendTask::RecenterPlayspace,
 		);
+		self.tasks.handle_button(
+			&self
+				.state
+				.fetch_component_as::<ComponentButton>("btn_reset_space_drag")?,
+			FrontendTask::ResetSpaceDrag,
+		);
 
 		self.tasks.handle_button(
 			&self.state.fetch_component_as::<ComponentButton>("btn_playspace")?,
@@ -675,7 +679,7 @@ impl<T: 'static> Frontend<T> {
 				label
 					.widget
 					.cast::<WidgetLabel>()?
-					.set_text(&mut self.layout.common(), Translation::from_raw_text(&text));
+					.set_text(&mut self.layout.common(), Translation::from_raw_text(&*text));
 				if let Some(endpoint) = endpoint {
 					state
 						.fetch_component_as::<ComponentSlider>(&format!("{prefix}_volume"))?
@@ -711,11 +715,7 @@ impl<T: 'static> Frontend<T> {
 			},
 		})?;
 		wgui::parser::parse_from_assets(
-			&ParseDocumentParams {
-				globals: self.globals.clone(),
-				path: AssetPathRef::BuiltIn(path),
-				extra: Default::default(),
-			},
+			&ParseDocumentParams::builtin(path),
 			&mut self.layout,
 			window.get_content().id,
 		)
@@ -867,7 +867,7 @@ impl<T: 'static> Frontend<T> {
 		label
 			.widget
 			.cast::<WidgetLabel>()?
-			.set_text(&mut self.layout.common(), Translation::from_raw_text(&text));
+			.set_text(&mut self.layout.common(), Translation::from_raw_text(&*text));
 		state
 			.fetch_component_as::<ComponentCheckbox>("debug_floor")?
 			.set_checked(&mut self.layout.common(), status.debug_visible);
@@ -876,6 +876,11 @@ impl<T: 'static> Frontend<T> {
 
 	fn action_recenter_playspace(&mut self, data: &mut T) -> anyhow::Result<()> {
 		self.interface.playspace_task(data, DashPlayspaceTask::Recenter)?;
+		Ok(())
+	}
+
+	fn action_reset_space_drag(&mut self, data: &mut T) -> anyhow::Result<()> {
+		self.interface.playspace_task(data, DashPlayspaceTask::Reset)?;
 		Ok(())
 	}
 
@@ -893,7 +898,7 @@ impl<T: 'static> Frontend<T> {
 		let _ = std::process::Command::new("xdg-open").arg(url.as_ref()).spawn();
 		self
 			.tasks
-			.push(FrontendTask::PushToast(Translation::from_raw_text_string(format!(
+			.push(FrontendTask::PushToast(Translation::from_raw_text(format!(
 				"Opened URL: {}",
 				url
 			))));
@@ -903,7 +908,7 @@ impl<T: 'static> Frontend<T> {
 		if let Err(e) = Command::new(command).args(args).spawn() {
 			self
 				.tasks
-				.push(FrontendTask::PushToast(Translation::from_raw_text_string(format!(
+				.push(FrontendTask::PushToast(Translation::from_raw_text(format!(
 					"Failed to launch command: {e}"
 				))))
 		};

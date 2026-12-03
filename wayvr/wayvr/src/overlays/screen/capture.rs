@@ -1,4 +1,5 @@
 use std::{
+    cell::OnceCell,
     os::fd::{AsRawFd, BorrowedFd, OwnedFd, RawFd},
     ptr::NonNull,
     sync::{Arc, Mutex},
@@ -8,12 +9,12 @@ use glam::Affine3A;
 use smallvec::{SmallVec, smallvec};
 use wgui::{
     gfx::{
-        Buffer, BufferUsage, CommandBufferUsage, Filter, Format, Image, ImageView, Scissor,
-        Vert2Uv, WGfx,
+        AttachmentBlend, BlendFactor, BlendOp, Buffer, BufferUsage, CommandBufferUsage,
+        CommandPool, Filter, Format, Image, ImageView, QueueType, Scissor, Vert2Uv, WGfx,
         cmd::WGfxClearMode,
         pass::WGfxPass,
         pipeline::{WGfxPipeline, WPipelineCreateInfo},
-        upload_quad_vertices,
+        upload_quad_vertices_uv,
     },
     log::LogErr,
 };
@@ -29,16 +30,45 @@ use crate::{
     windowing::backend::{FrameMeta, RenderResources},
 };
 
-const CURSOR_SIZE: f32 = 16. / 1440.;
+const CURSOR_SIZE: f32 = 64. / 1440.;
+
+// synchronize queue shared by the WlxCapture worker threads
+static CAPTURE_QUEUE_MUTEX: Mutex<()> = Mutex::new(());
+
+thread_local! {
+    static CAPTURE_XFER_POOL: OnceCell<CommandPool> = const { OnceCell::new() };
+}
 
 struct BufPass {
     pass: WGfxPass<Vert2Uv>,
     buf_vert: Arc<Buffer<Vert2Uv>>,
 }
 
+pub struct CursorSurface {
+    pub image: Arc<ImageView>,
+    pub source_size: [f32; 2],
+    pub size: [f32; 2],
+    pub hotspot: [f32; 2],
+    pub source_uv: [f32; 4],
+    pub transform: wlx_frame::Transform,
+}
+
+impl CursorSurface {
+    pub fn same_revision(&self, other: &Self) -> bool {
+        Arc::ptr_eq(&self.image, &other.image)
+            && self.source_size.map(f32::to_bits) == other.source_size.map(f32::to_bits)
+            && self.size.map(f32::to_bits) == other.size.map(f32::to_bits)
+            && self.hotspot.map(f32::to_bits) == other.hotspot.map(f32::to_bits)
+            && self.source_uv.map(f32::to_bits) == other.source_uv.map(f32::to_bits)
+            && self.transform == other.transform
+    }
+}
+
 /// A render pipeline that supports mouse + stereo
 pub struct ScreenPipeline {
     mouse: BufPass,
+    mouse_pipeline: Arc<WGfxPipeline<Vert2Uv>>,
+    default_cursor_image: Arc<ImageView>,
     pass: SmallVec<[BufPass; 2]>,
     pipeline: Arc<WGfxPipeline<Vert2Uv>>,
     extentf: [f32; 2],
@@ -100,13 +130,30 @@ impl ScreenPipeline {
         )?;
 
         let mut cmd_xfer = app
-            .gfx
-            .create_xfer_command_buffer(CommandBufferUsage::OneTimeSubmit)?;
+            .gfx_extras
+            .gfx_pool
+            .create_command_buffer(CommandBufferUsage::OneTimeSubmit)?;
         let fallback_image =
             cmd_xfer.upload_image(1, 1, Format::R8G8B8A8_SRGB, &[255, 0, 255, 255])?;
         cmd_xfer.build_and_execute_now()?;
         let fallback_image = app.gfx.create_image_view(fallback_image)?;
 
+        let mouse_pipeline = app.gfx.create_pipeline(
+            app.gfx_extras.shaders.get("vert_quad").unwrap(),
+            app.gfx_extras.shaders.get("frag_wayland").unwrap(),
+            WPipelineCreateInfo::new(app.gfx.surface_format())
+                .use_updatable_descriptors([0])
+                .use_blend(AttachmentBlend {
+                    src_color_blend_factor: BlendFactor::One,
+                    dst_color_blend_factor: BlendFactor::OneMinusSrcAlpha,
+                    color_blend_op: BlendOp::Add,
+                    src_alpha_blend_factor: BlendFactor::One,
+                    dst_alpha_blend_factor: BlendFactor::OneMinusSrcAlpha,
+                    alpha_blend_op: BlendOp::Add,
+                }),
+        )?;
+        let (mouse, default_cursor_image) =
+            Self::create_mouse_pass(app, mouse_pipeline.clone(), extentf, offsetf)?;
         let mut me = Self {
             pass: smallvec![Self::create_pass(
                 app,
@@ -115,7 +162,9 @@ impl ScreenPipeline {
                 extentf,
                 offsetf,
             )?],
-            mouse: Self::create_mouse_pass(app, pipeline.clone(), extentf, offsetf)?,
+            mouse,
+            mouse_pipeline,
+            default_cursor_image,
             pipeline,
             extentf,
             offsetf,
@@ -144,6 +193,7 @@ impl ScreenPipeline {
 
     /// Select normalized rect from backing image
     pub fn set_source_uv(&mut self, source_uv: [f32; 4]) {
+        #[allow(clippy::float_cmp)]
         if self.source_uv != source_uv {
             self.source_uv = source_uv;
             self.pass.clear();
@@ -193,7 +243,8 @@ impl ScreenPipeline {
         self.transform = transform;
         self.pass.clear();
 
-        self.mouse = Self::create_mouse_pass(app, self.pipeline.clone(), extentf, offsetf)?;
+        (self.mouse, self.default_cursor_image) =
+            Self::create_mouse_pass(app, self.mouse_pipeline.clone(), extentf, offsetf)?;
         Ok(())
     }
 
@@ -227,20 +278,21 @@ impl ScreenPipeline {
         pipeline: Arc<WGfxPipeline<Vert2Uv>>,
         extentf: [f32; 2],
         offsetf: [f32; 2],
-    ) -> anyhow::Result<BufPass> {
-        #[rustfmt::skip]
-        let mouse_bytes = [
-            0x00, 0x00, 0x00, 0xff,  0x00, 0x00, 0x00, 0xff,  0x00, 0x00, 0x00, 0xff,  0x00, 0x00, 0x00, 0xff,
-            0x00, 0x00, 0x00, 0xff,  0xff, 0xff, 0xff, 0xff,  0xff, 0xff, 0xff, 0xff,  0x00, 0x00, 0x00, 0xff,
-            0x00, 0x00, 0x00, 0xff,  0xff, 0xff, 0xff, 0xff,  0xff, 0xff, 0xff, 0xff,  0x00, 0x00, 0x00, 0xff,
-            0x00, 0x00, 0x00, 0xff,  0x00, 0x00, 0x00, 0xff,  0x00, 0x00, 0x00, 0xff,  0x00, 0x00, 0x00, 0xff,
-        ];
+    ) -> anyhow::Result<(BufPass, Arc<ImageView>)> {
+        let cursor =
+            image::load_from_memory(include_bytes!("../../res/default_cursor.png"))?.to_rgba8();
 
         let mut cmd_xfer = app
-            .gfx
-            .create_xfer_command_buffer(CommandBufferUsage::OneTimeSubmit)?;
+            .gfx_extras
+            .gfx_pool
+            .create_command_buffer(CommandBufferUsage::OneTimeSubmit)?;
 
-        let image = cmd_xfer.upload_image(4, 4, Format::R8G8B8A8_UNORM, &mouse_bytes)?;
+        let image = cmd_xfer.upload_image(
+            cursor.width(),
+            cursor.height(),
+            Format::R8G8B8A8_UNORM,
+            cursor.as_raw(),
+        )?;
 
         let view = app.gfx.create_image_view(image)?;
 
@@ -248,7 +300,7 @@ impl ScreenPipeline {
             .gfx
             .empty_buffer(BufferUsage::TRANSFER_DST | BufferUsage::VERTEX_BUFFER, 4)?;
 
-        let set0 = pipeline.uniform_sampler(0, view, Filter::Nearest)?;
+        let set0 = pipeline.uniform_sampler(0, view.clone(), Filter::Nearest)?;
         let pass = pipeline.create_pass(
             extentf,
             offsetf,
@@ -260,7 +312,7 @@ impl ScreenPipeline {
         )?;
 
         cmd_xfer.build_and_execute_now()?;
-        Ok(BufPass { pass, buf_vert })
+        Ok((BufPass { pass, buf_vert }, view))
     }
 
     pub fn render(
@@ -272,7 +324,7 @@ impl ScreenPipeline {
     ) -> anyhow::Result<()> {
         self.render_screen(image, app, rdr)?;
         if let Some(mouse) = mouse {
-            self.render_mouse(mouse, rdr)?;
+            self.render_mouse(mouse, rdr, None)?;
         }
         Ok(())
     }
@@ -302,31 +354,70 @@ impl ScreenPipeline {
         &mut self,
         mouse: &MouseMeta,
         rdr: &mut RenderResources,
+        cursor: Option<&CursorSurface>,
     ) -> anyhow::Result<()> {
-        for cmd_buf in &mut rdr.cmd_bufs {
-            let size = CURSOR_SIZE * self.extentf[1];
-            let half_size = size * 0.5;
+        let image = cursor.map_or(&self.default_cursor_image, |cursor| &cursor.image);
+        self.mouse
+            .pass
+            .update_sampler(0, image.clone(), Filter::Nearest)?;
 
-            let (x_scale, y_scale) = if self.stereo_adjust_mouse {
-                match self.stereo {
-                    StereoMode::LeftRight | StereoMode::RightLeft => (2.0, 1.0),
-                    StereoMode::TopBottom | StereoMode::BottomTop => (1.0, 2.0),
-                    _ => (1.0, 1.0),
-                }
+        let size = CURSOR_SIZE * self.extentf[1];
+        let (width, height, hotspot_x, hotspot_y, source_uv, transform) =
+            if let Some(cursor) = cursor {
+                let scale = size
+                    / cursor.source_size[0]
+                        .max(cursor.source_size[1])
+                        .max(f32::EPSILON);
+                (
+                    cursor.size[0] * scale,
+                    cursor.size[1] * scale,
+                    cursor.hotspot[0] * scale,
+                    cursor.hotspot[1] * scale,
+                    cursor.source_uv,
+                    cursor.transform,
+                )
             } else {
-                (1.0, 1.0)
+                (
+                    size,
+                    size,
+                    0.0,
+                    0.0,
+                    [0.0, 0.0, 1.0, 1.0],
+                    wlx_frame::Transform::Normal,
+                )
             };
 
-            upload_quad_vertices(
-                &self.mouse.buf_vert,
-                self.extentf[0],
-                self.extentf[1],
-                mouse.x.mul_add(self.extentf[0] * x_scale, -half_size),
-                mouse.y.mul_add(self.extentf[1] * y_scale, -half_size),
-                size,
-                size,
-            )?;
+        let (x_scale, y_scale) = if self.stereo_adjust_mouse {
+            match self.stereo {
+                StereoMode::LeftRight | StereoMode::RightLeft => (2.0, 1.0),
+                StereoMode::TopBottom | StereoMode::BottomTop => (1.0, 2.0),
+                _ => (1.0, 1.0),
+            }
+        } else {
+            (1.0, 1.0)
+        };
 
+        upload_quad_vertices_uv(
+            &self.mouse.buf_vert,
+            self.extentf[0],
+            self.extentf[1],
+            mouse.x.mul_add(self.extentf[0] * x_scale, -hotspot_x),
+            mouse.y.mul_add(self.extentf[1] * y_scale, -hotspot_y),
+            width,
+            height,
+            source_uv,
+        )?;
+        if !matches!(
+            transform,
+            wlx_frame::Transform::Normal | wlx_frame::Transform::Undefined
+        ) {
+            let mut vertices = self.mouse.buf_vert.write()?;
+            for vertex in &mut vertices[..4] {
+                vertex.in_uv = transform_uv(vertex.in_uv, transform);
+            }
+        }
+
+        for cmd_buf in &mut rdr.cmd_bufs {
             cmd_buf.run_ref(&self.mouse.pass)?;
         }
 
@@ -350,8 +441,9 @@ impl Nv12ScreenPipeline {
             WPipelineCreateInfo::new(app.gfx.surface_format()).use_updatable_descriptors([0, 1]),
         )?;
         let mut cmd_xfer = app
-            .gfx
-            .create_xfer_command_buffer(CommandBufferUsage::OneTimeSubmit)?;
+            .gfx_extras
+            .gfx_pool
+            .create_command_buffer(CommandBufferUsage::OneTimeSubmit)?;
         let fallback_image =
             cmd_xfer.upload_image(1, 1, Format::R8G8B8A8_UNORM, &[0, 128, 128, 255])?;
         cmd_xfer.build_and_execute_now()?;
@@ -634,6 +726,7 @@ pub(super) struct WlxCaptureOut {
     pub(super) image: Arc<ImageView>,
     pub(super) format: FrameFormat,
     pub(super) mouse: Option<MouseMeta>,
+    pub(super) _lease: Option<wlx_frame::FrameLease>,
 }
 
 impl WlxCaptureOut {
@@ -739,17 +832,40 @@ fn memfd_frame_len(frame: &wlx_frame::MemFdFrame) -> Option<usize> {
 
 fn upload_image(
     me: &WlxCaptureIn,
+    pool: Option<&CommandPool>,
     width: u32,
     height: u32,
     format: Format,
     data: &[u8],
 ) -> Option<Arc<Image>> {
-    let cmd_result = if me.use_capture_queue {
-        me.gfx
-            .create_capture_command_buffer(CommandBufferUsage::OneTimeSubmit)
+    upload_image_with_row_length(me, pool, width, height, format, data, 0)
+}
+
+fn upload_image_with_row_length(
+    me: &WlxCaptureIn,
+    pool: Option<&CommandPool>,
+    width: u32,
+    height: u32,
+    format: Format,
+    data: &[u8],
+    buffer_row_length: u32,
+) -> Option<Arc<Image>> {
+    let cmd_result = if let Some(pool) = pool {
+        pool.create_command_buffer(CommandBufferUsage::OneTimeSubmit)
+    } else if me.use_capture_queue {
+        CAPTURE_XFER_POOL.with(|cell| {
+            if cell.get().is_none() {
+                let _ = cell.set(me.gfx.create_command_pool(QueueType::Transfer)?);
+            }
+            cell.get()
+                .unwrap()
+                .create_command_buffer(CommandBufferUsage::OneTimeSubmit)
+        })
     } else {
-        me.gfx
-            .create_xfer_command_buffer(CommandBufferUsage::OneTimeSubmit)
+        panic!(
+            "{}: CPU capture upload must run on the main thread",
+            me.name
+        );
     };
     let mut cmd_xfer = match cmd_result {
         Ok(x) => x,
@@ -758,15 +874,23 @@ fn upload_image(
             return None;
         }
     };
-    let image = match cmd_xfer.upload_image(width, height, format, data) {
-        Ok(x) => x,
-        Err(e) => {
-            log::error!("{}: Could not create vkImage: {:?}", me.name, e);
-            return None;
-        }
-    };
+    let image =
+        match cmd_xfer.upload_image_with_row_length(width, height, format, data, buffer_row_length)
+        {
+            Ok(x) => x,
+            Err(e) => {
+                log::error!("{}: Could not create vkImage: {:?}", me.name, e);
+                return None;
+            }
+        };
 
-    if let Err(e) = cmd_xfer.build_and_execute_now() {
+    let result = if me.use_capture_queue {
+        let _guard = CAPTURE_QUEUE_MUTEX.lock().unwrap(); // mutex poison only
+        cmd_xfer.build_and_execute_now()
+    } else {
+        cmd_xfer.build_and_execute_now()
+    };
+    if let Err(e) = result {
         log::error!("{}: Could not execute upload: {:?}", me.name, e);
         return None;
     }
@@ -775,6 +899,14 @@ fn upload_image(
 }
 
 pub(super) fn receive_callback(me: &WlxCaptureIn, frame: WlxFrame) -> Option<WlxCaptureOut> {
+    receive_callback_with_pool(me, frame, None)
+}
+
+fn receive_callback_with_pool(
+    me: &WlxCaptureIn,
+    frame: WlxFrame,
+    pool: Option<&CommandPool>,
+) -> Option<WlxCaptureOut> {
     match frame {
         WlxFrame::Dmabuf(frame) => {
             if !frame.is_valid() {
@@ -783,11 +915,12 @@ pub(super) fn receive_callback(me: &WlxCaptureIn, frame: WlxFrame) -> Option<Wlx
             }
             log::trace!("{}: New DMA-buf frame", me.name);
             let format = frame.format;
-            match me.gfx.dmabuf_texture(frame) {
+            match me.gfx.dmabuf_texture(&frame) {
                 Ok(image) => Some(WlxCaptureOut {
                     image: me.gfx.create_image_view(image).ok()?,
                     format,
                     mouse: None,
+                    _lease: frame.lease,
                 }),
                 Err(e) => {
                     log::error!("{}: Failed to create DMA-buf vkImage: {}", me.name, e);
@@ -813,6 +946,7 @@ pub(super) fn receive_callback(me: &WlxCaptureIn, frame: WlxFrame) -> Option<Wlx
             let map = MappedMemFd::new(fd, frame.plane.offset, len)?;
             let image = upload_image(
                 me,
+                pool,
                 frame.format.width,
                 frame.format.height,
                 format,
@@ -823,6 +957,7 @@ pub(super) fn receive_callback(me: &WlxCaptureIn, frame: WlxFrame) -> Option<Wlx
                 image: me.gfx.create_image_view(image).ok()?,
                 format: frame.format,
                 mouse: None,
+                _lease: None,
             })
         }
         WlxFrame::MemPtr(frame) => {
@@ -836,16 +971,32 @@ pub(super) fn receive_callback(me: &WlxCaptureIn, frame: WlxFrame) -> Option<Wlx
                 }
             };
 
-            let data = unsafe { std::slice::from_raw_parts(frame.ptr as *const u8, frame.size) };
-            let image = upload_image(me, frame.format.width, frame.format.height, format, data)?;
+            // SAFETY: the MemPtr params & allocation and must be valid and must outlive the callback
+            let pixels = unsafe {
+                std::slice::from_raw_parts(
+                    (frame.ptr as *const u8).add(frame.offset),
+                    frame.size - frame.offset,
+                )
+            };
+            let buffer_row_length = (frame.stride / 4) as u32;
+            let image = upload_image_with_row_length(
+                me,
+                pool,
+                frame.format.width,
+                frame.format.height,
+                format,
+                pixels,
+                buffer_row_length,
+            )?;
 
             Some(WlxCaptureOut {
                 image: me.gfx.create_image_view(image).ok()?,
                 format: frame.format,
                 mouse: frame.mouse,
+                _lease: None,
             })
         }
-        WlxFrame::Implicit(transform) => {
+        WlxFrame::Implicit => {
             log::trace!("{}: New Implicit frame", me.name);
 
             let Some(dma_exporter) = me.dma_exporter.as_ref() else {
@@ -856,16 +1007,16 @@ pub(super) fn receive_callback(me: &WlxCaptureIn, frame: WlxFrame) -> Option<Wlx
                 log::error!("{}: DMA exporter lock is poisoned", me.name);
                 return None;
             };
-            let Some((image, mut format)) = dma_exporter.get_current() else {
+            let Some((image, format)) = dma_exporter.get_current() else {
                 log::error!("{}: Implicit frame is missing!", me.name);
                 return None;
             };
-            format.transform = transform;
 
             Some(WlxCaptureOut {
                 image,
                 format,
                 mouse: None,
+                _lease: None,
             })
         }
     }
@@ -890,13 +1041,15 @@ pub(super) enum MainThreadFrame {
     Cpu {
         format: FrameFormat,
         data: Vec<u8>,
+        offset: usize,
+        stride: usize,
         mouse: Option<MouseMeta>,
     },
     Dmabuf {
         frame: wlx_frame::DmabufFrame,
         fds: Vec<OwnedFd>,
     },
-    Implicit(wlx_frame::Transform),
+    Implicit,
 }
 
 pub(super) struct MainThreadWlxCapture<T>
@@ -905,14 +1058,19 @@ where
 {
     inner: T,
     data: Option<WlxCaptureIn>,
+    pool: CommandPool,
 }
 
 impl<T> MainThreadWlxCapture<T>
 where
     T: WlxCapture<DmaExporterProxy, MainThreadFrame>,
 {
-    pub const fn new(inner: T) -> Self {
-        Self { inner, data: None }
+    pub const fn new(inner: T, pool: CommandPool) -> Self {
+        Self {
+            inner,
+            data: None,
+            pool,
+        }
     }
 }
 
@@ -949,26 +1107,33 @@ where
             MainThreadFrame::Cpu {
                 format,
                 data,
+                offset,
+                stride,
                 mouse,
             } => {
                 let frame = wlx_frame::MemPtrFrame {
                     format,
                     ptr: data.as_ptr() as usize,
                     size: data.len(),
+                    offset,
+                    stride,
                     mouse,
                 };
-                receive_callback(
+                receive_callback_with_pool(
                     self.data.as_ref().expect("capture must be initialized"),
                     WlxFrame::MemPtr(frame),
+                    Some(&self.pool),
                 )
             }
-            MainThreadFrame::Dmabuf { frame, fds: _fds } => receive_callback(
+            MainThreadFrame::Dmabuf { frame, fds: _fds } => receive_callback_with_pool(
                 self.data.as_ref().expect("capture must be initialized"),
                 WlxFrame::Dmabuf(frame),
+                Some(&self.pool),
             ),
-            MainThreadFrame::Implicit(transform) => receive_callback(
+            MainThreadFrame::Implicit => receive_callback_with_pool(
                 self.data.as_ref().expect("capture must be initialized"),
-                WlxFrame::Implicit(transform),
+                WlxFrame::Implicit,
+                Some(&self.pool),
             ),
         }
     }
@@ -989,22 +1154,24 @@ fn receive_callback_dummy(_: &DmaExporterProxy, frame: WlxFrame) -> Option<MainT
             Some(MainThreadFrame::Cpu {
                 format: frame.format,
                 data: map.as_slice().to_vec(),
+                offset: 0, // MappedMemFd already has offset applied
+                stride: frame.plane.stride as _,
                 mouse: frame.mouse,
             })
         }
         WlxFrame::MemPtr(frame) => {
-            let data = if frame.size == 0 {
-                Vec::new()
-            } else {
-                if frame.ptr == 0 {
-                    log::error!("Main-thread CPU capture received a null MemPtr frame");
-                    return None;
-                }
-                unsafe { std::slice::from_raw_parts(frame.ptr as *const u8, frame.size) }.to_vec()
+            // SAFETY: Allocation must be valid & must outlive the callback
+            let pixels = unsafe {
+                std::slice::from_raw_parts(
+                    (frame.ptr as *const u8).add(frame.offset),
+                    frame.size - frame.offset,
+                )
             };
             Some(MainThreadFrame::Cpu {
                 format: frame.format,
-                data,
+                data: pixels.to_vec(),
+                offset: 0, // pixels already has offset applied
+                stride: frame.stride,
                 mouse: frame.mouse,
             })
         }
@@ -1029,7 +1196,7 @@ fn receive_callback_dummy(_: &DmaExporterProxy, frame: WlxFrame) -> Option<MainT
             }
             Some(MainThreadFrame::Dmabuf { frame, fds })
         }
-        WlxFrame::Implicit(transform) => Some(MainThreadFrame::Implicit(transform)),
+        WlxFrame::Implicit => Some(MainThreadFrame::Implicit),
     }
 }
 
@@ -1043,26 +1210,38 @@ fn extent_from_format(fmt: FrameFormat, config: &GeneralConfig) -> [u32; 2] {
     };
 
     // screens above a certain resolution will have severe aliasing
-    let height_limit = if config.screen_render_down {
+    let axis_limit = if config.screen_render_down {
         u32::from(config.screen_max_height.min(2560))
     } else {
         2560
     };
 
-    let h = height.min(height_limit);
-    let w = (width as f32 / height as f32 * h as f32) as u32;
-    [w, h]
+    if width <= height {
+        let w = width.min(axis_limit);
+        let h = (height as f32 / width as f32 * w as f32) as u32;
+        [w, h]
+    } else {
+        let h = height.min(axis_limit);
+        let w = (width as f32 / height as f32 * h as f32) as u32;
+        [w, h]
+    }
 }
 
+#[cfg(any(feature = "wayland", feature = "x11", feature = "pipewire"))]
 macro_rules! new_wlx_capture {
     ($app:expr, $capture:expr) => {{
         if $app.gfx.has_capture_queue() {
             Box::new($capture) as Box<dyn wlx_capture::WlxCapture<_, _>>
         } else {
-            Box::new($crate::overlays::screen::capture::MainThreadWlxCapture::new($capture))
-                as Box<dyn wlx_capture::WlxCapture<_, _>>
+            Box::new(
+                $crate::overlays::screen::capture::MainThreadWlxCapture::new(
+                    $capture,
+                    $app.gfx_extras.gfx_pool.clone(),
+                ),
+            ) as Box<dyn wlx_capture::WlxCapture<_, _>>
         }
     }};
 }
 
+#[cfg(any(feature = "wayland", feature = "x11", feature = "pipewire"))]
 pub(super) use new_wlx_capture;

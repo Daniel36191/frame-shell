@@ -1,6 +1,6 @@
-use std::{collections::HashMap, io::Read, sync::Arc};
+use std::{collections::HashMap, sync::Arc};
 
-use slotmap::{DenseSlotMap, new_key_type};
+use slotmap::new_key_type;
 use wayvr_ipc::{packet_client, packet_server};
 
 #[derive(Debug)]
@@ -88,12 +88,14 @@ impl Process {
 
 impl Drop for WayVRProcess {
     fn drop(&mut self) {
-        log::info!(
-            "Sending SIGTERM (graceful exit) to process {} ({})",
-            self.child.id(),
-            self.exec_path.as_str()
-        );
-        self.kill(libc::SIGTERM);
+        if self.is_running() {
+            log::info!(
+                "Sending SIGTERM (graceful exit) to process {} ({})",
+                self.child.id(),
+                self.exec_path.as_str()
+            );
+            self.kill(libc::SIGTERM);
+        }
     }
 }
 
@@ -105,29 +107,13 @@ fn parent_pid(pid: i32) -> Option<i32> {
 
 /// A process's environment; processes with file capabilities (kwin_wayland) hide theirs, so their parent's
 pub fn read_environ(pid: i32) -> std::io::Result<String> {
-    let mut env_data = String::new();
-    match std::fs::File::open(format!("/proc/{pid}/environ")).and_then(|mut file| file.read_to_string(&mut env_data)) {
-        Ok(_) => Ok(env_data),
+    match std::fs::read_to_string(format!("/proc/{pid}/environ")) {
+        Ok(env_data) => Ok(env_data),
         Err(error) => match parent_pid(pid) {
             Some(parent) if parent > 1 => read_environ(parent),
             _ => Err(error),
         },
     }
-}
-
-fn get_process_env_value(pid: i32, key: &str) -> anyhow::Result<Option<String>> {
-    let env_data = read_environ(pid)?;
-    let lines: Vec<&str> = env_data.split('\0').filter(|s| !s.is_empty()).collect();
-
-    for line in lines {
-        if let Some(cell) = line.split_once('=')
-            && cell.0 == key
-        {
-            return Ok(Some(String::from(cell.1)));
-        }
-    }
-
-    Ok(None)
 }
 
 impl WayVRProcess {
@@ -144,10 +130,12 @@ impl WayVRProcess {
     }
 
     fn kill(&mut self, signal: i32) {
-        unsafe {
-            // Gracefully stop process
-            let pid = self.child.id() as i32;
-            libc::kill(if self.plasma.is_some() { -pid } else { pid }, signal);
+        if self.is_running() {
+            unsafe {
+                // Gracefully stop process (Plasma's whole session group)
+                let pid = self.child.id() as i32;
+                libc::kill(if self.plasma.is_some() { -pid } else { pid }, signal);
+            }
         }
     }
 
@@ -197,51 +185,12 @@ new_key_type! {
     pub struct ProcessHandle;
 }
 
-pub fn find_by_pid(
-    processes: &DenseSlotMap<ProcessHandle, Process>,
-    pid: u32,
-) -> Option<ProcessHandle> {
-    log::debug!("Finding process with PID {pid}");
-
-    for (handle, process) in processes {
-        match &process {
-            Process::Managed(wayvr_process) => {
-                if wayvr_process.child.id() == pid {
-                    return Some(handle);
-                }
-            }
-            Process::External(external_process) => {
-                if external_process.pid == pid {
-                    return Some(handle);
-                }
-            }
-        }
-    }
-
-    log::debug!("Finding by PID failed, trying WAYVR_DISPLAY_AUTH...");
-
-    if let Ok(Some(value)) = get_process_env_value(pid as i32, "WAYVR_DISPLAY_AUTH") {
-        for (handle, process) in processes {
-            if let Process::Managed(wayvr_process) = &process
-                && wayvr_process.auth_key == value
-            {
-                return Some(handle);
-            }
-        }
-    }
-
-    log::debug!("Process find with PID {pid} failed");
-    None
-}
-
 impl ProcessHandle {
     pub fn from_packet(handle: packet_server::WvrProcessHandle) -> Self {
-        Self::from(slotmap::KeyData::from_ffi(handle.user))
+        Self::from(slotmap::KeyData::from_ffi(handle.0))
     }
 
     pub fn as_packet(self) -> packet_server::WvrProcessHandle {
-        packet_server::WvrProcessHandle {
-            user: self.0.as_ffi(),
-        }
+        packet_server::WvrProcessHandle(self.0.as_ffi())
     }
 }

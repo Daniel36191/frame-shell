@@ -96,7 +96,7 @@ switches the headset to the Monado session. The frame shell's power menu has an 
 - [DEVELOPMENT.md](DEVELOPMENT.md): building, deploying, the dev server and the source layout
 - [ARCHITECTURE.md](ARCHITECTURE.md): processes, ABIs and wire messages
 
-`wivrn/` and `wayvr/` are Git subtrees of upstream WiVRn and a WayVR fork, changed in place. The eye tracking in
+`wivrn/` and `wayvr/` are Git subtrees of upstream WiVRn and WayVR, changed in place. The eye tracking in
 `wivrn/client/frame_eyes/babble/` is vendored from Babble Frame Runtime.
 
 ## License

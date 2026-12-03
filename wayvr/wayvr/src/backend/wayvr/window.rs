@@ -1,4 +1,4 @@
-use std::rc::Rc;
+use std::{rc::Rc, sync::Arc};
 
 use glam::DVec2;
 use slotmap::{DenseSlotMap, new_key_type};
@@ -24,27 +24,29 @@ pub struct Window {
     pub visible: bool,
     pub toplevel: Rc<ToplevelSurface>,
     pub process: process::ProcessHandle,
+    pub app_id: Option<Arc<str>>,
+    pub parent: Option<WindowHandle>,
+    pub name: Option<Arc<str>>,
+    pub restore_on_spawn: bool,
 
     pub pending_configure: Option<PendingConfigure>,
 }
 
 impl Window {
-    fn new(
-        toplevel: Rc<ToplevelSurface>,
-        process: process::ProcessHandle,
-        bounds: Size<i32, Logical>,
-        min_size: Size<i32, Logical>,
-        max_size: Size<i32, Logical>,
-    ) -> Self {
+    fn new(par: CreateWindowParams) -> Self {
         Self {
-            bounds,
-            min_size,
-            max_size: max_size.clamp(Size::new(160, 160), bounds),
+            bounds: par.bounds,
+            min_size: par.min_size,
+            max_size: par.max_size.clamp(Size::new(160, 160), par.bounds),
             size_x: 0,
             size_y: 0,
             visible: true,
-            toplevel,
-            process,
+            toplevel: par.toplevel,
+            process: par.process,
+            app_id: par.app_id,
+            parent: par.parent,
+            name: par.name,
+            restore_on_spawn: par.restore_on_spawn,
             pending_configure: None,
         }
     }
@@ -127,7 +129,7 @@ impl Window {
     }
 }
 
-#[derive(Debug)]
+#[derive(Debug, Clone, Copy)]
 pub struct MouseState {
     pub hover_window: WindowHandle,
     pub pos: DVec2,
@@ -148,6 +150,10 @@ pub struct CreateWindowParams {
     pub max_size: Size<i32, Logical>,
     pub size_x: u32,
     pub size_y: u32,
+    pub app_id: Option<Arc<str>>,
+    pub parent: Option<WindowHandle>,
+    pub name: Option<Arc<str>>,
+    pub restore_on_spawn: bool,
 }
 
 impl WindowManager {
@@ -169,14 +175,9 @@ impl WindowManager {
     }
 
     pub fn create_window(&mut self, par: CreateWindowParams) -> WindowHandle {
-        let mut window = Window::new(
-            par.toplevel,
-            par.process,
-            par.bounds,
-            par.min_size,
-            par.max_size,
-        );
-        window.remember_committed_size(Size::new(par.size_x as i32, par.size_y as i32), None);
+        let (size_x, size_y) = (par.size_x, par.size_y);
+        let mut window = Window::new(par);
+        window.remember_committed_size(Size::new(size_x as i32, size_y as i32), None);
         self.windows.insert(window)
     }
 
@@ -191,12 +192,14 @@ new_key_type! {
 
 impl WindowHandle {
     pub fn from_packet(handle: packet_server::WvrWindowHandle) -> Self {
-        Self::from(slotmap::KeyData::from_ffi(handle.user))
+        Self::from(slotmap::KeyData::from_ffi(handle.0))
     }
 
     pub fn as_packet(self) -> packet_server::WvrWindowHandle {
-        packet_server::WvrWindowHandle {
-            user: self.0.as_ffi(),
-        }
+        packet_server::WvrWindowHandle(self.0.as_ffi())
+    }
+
+    pub fn transient_name(self) -> Arc<str> {
+        format!("wayvr/volatile/{}", self.as_packet().0).into()
     }
 }

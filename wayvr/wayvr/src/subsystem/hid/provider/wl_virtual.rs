@@ -224,8 +224,10 @@ impl WlVirtualProvider {
 
         let virtual_keyboard = keyboard_manager.create_virtual_keyboard(&seat, &qh, ());
 
-        let keymap = hid::get_keymap_wl()
-            .unwrap_or_else(|_| hid::XkbKeymap::from_layout_variant("us", "").unwrap());
+        let keymap = hid::get_keymap_wl() // not expected to fail
+            .unwrap_or_else(|_| {
+                hid::XkbKeymap::from_model_layout_variant(hid::DEFAULT_XKB_MODEL, "us", "").unwrap()
+            });
 
         let mut result = Self {
             keymap_file: None,
@@ -277,7 +279,7 @@ pub fn initialize_wl_virtual() -> anyhow::Result<Box<dyn HidProvider>, Toast> {
         Toast::new(
             ToastTopic::System,
             None,
-            Translation::from_raw_text_string(format!("Could not initialize wl_virtual: {e}")),
+            Translation::from_raw_text(format!("Could not initialize wl_virtual: {e}")),
         )
     })?;
     Ok(Box::new(provider))

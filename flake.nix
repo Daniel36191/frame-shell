@@ -2,10 +2,6 @@
   description = "Frame shell host tools and development environment";
   inputs = {
     nixpkgs.url = "github:NixOS/nixpkgs/nixos-unstable";
-    flake-utils.url = "github:numtide/flake-utils";
-    crane.url = "github:ipetkov/crane";
-    rust-overlay.url = "github:oxalica/rust-overlay";
-    rust-overlay.inputs.nixpkgs.follows = "nixpkgs";
     host-monado = {
       url = "github:konsti219/frame-monado/wivrn";
       flake = false;
@@ -14,17 +10,10 @@
   outputs = {
     self,
     nixpkgs,
-    flake-utils,
-    crane,
-    rust-overlay,
     host-monado,
   }: let
     system = "x86_64-linux";
     pkgs = nixpkgs.legacyPackages.${system};
-    wayvr = (import ./wayvr/flake.nix).outputs {
-      inherit nixpkgs flake-utils crane rust-overlay;
-      self = {outPath = ./wayvr;};
-    };
     gstPlugins = with pkgs.gst_all_1; [gstreamer.out gst-plugins-base gst-plugins-good gst-plugins-bad gst-plugins-ugly pkgs.pipewire];
     hostLibs = with pkgs; [dbus pipewire wayland libxkbcommon gst_all_1.gstreamer gst_all_1.gst-plugins-base];
     # The PC host services, a static library linked into the server
@@ -50,7 +39,7 @@
       pname = "wayvrctl";
       version = "0.1.0";
       src = ./wayvr;
-      cargoHash = "sha256-GquObI1uN24oq4bvMOvxIzX5Wb1kh/ecVYv7c6Vc1zY=";
+      cargoHash = "sha256-lcJA5jrFSLCMmIRUzGIuSFHuMDjc4NUXVe6+Ipw/IWA=";
       cargoBuildFlags = ["--package" "wayvrctl"];
       doCheck = false;
     };
@@ -110,10 +99,10 @@
       inherit server frame-host xrizer wayvrctl;
     };
     devShells.${system}.default = pkgs.mkShell {
-      inputsFrom = [server wayvr.devShells.${system}.default];
+      inputsFrom = [server frame-host pkgs.wayvr];
       GST_PLUGIN_SYSTEM_PATH_1_0 = pkgs.lib.makeSearchPath "lib/gstreamer-1.0" gstPlugins;
       LIBVA_DRIVERS_PATH = "${pkgs.mesa}/lib/dri";
-      packages = with pkgs; [cmake ninja gdb pkg-config python3 shellcheck gst_all_1.gstreamer gst_all_1.gst-plugins-base];
+      packages = with pkgs; [cargo rustc clippy rustfmt cmake ninja gdb pkg-config python3 shellcheck gst_all_1.gstreamer gst_all_1.gst-plugins-base];
     };
   };
 }

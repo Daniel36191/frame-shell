@@ -167,44 +167,56 @@ impl PlayspaceMover {
                 data.pose.matrix3 = Mat3A::from_quat(Quat::from_affine3(&data.pose).normalize());
             }
 
+            data.hand_pose = new_hand;
+
+            // keep falling while rotating
+            if let Some(res) = self.gravity.update(SpaceGravityUpdateParams {
+                dt: app.delta_time,
+                dragging: false,
+                config: &app.session.config,
+                floor_height: app.session.config.space_gravity_floor_height,
+                current_space_pos: self.drag_offset.translation,
+                current_playspace_rot: self.drag_offset.matrix3,
+            }) {
+                data.pose.translation += self
+                    .playspace_state
+                    .openxr_space_center
+                    .transform_vector3a(res.playspace_pos_offset);
+            }
+
             if !app.session.config.space_drag_affects_world {
                 playspace_common::shift_world(overlays, &mut app.anchor, &before_pose, &data.pose);
             }
-            data.hand_pose = new_hand;
 
             self.drag_offset = self.playspace_state.openxr_space_center.inverse() * data.pose;
             apply_offset(data.pose, &mut monado.ipc);
             self.rotate = Some(data);
             // drag and rotate can share a button
             return;
-        } else {
-            // start space rotate
-            for (i, pointer) in app.input_state.pointers.iter().enumerate() {
-                if pointer.now.space_rotate {
-                    let Ok(pose) = monado
-                        .ipc
-                        .get_reference_space_offset(ReferenceSpaceType::Stage)
-                        .log_err("Could not get reference space offset.")
-                        .map(|p| {
-                            Affine3A::from_rotation_translation(
-                                p.orientation.into(),
-                                p.position.into(),
-                            )
-                        })
-                    else {
-                        return;
-                    };
-
-                    let hand_pose = pose * pointer.raw_pose;
-                    self.rotate = Some(MoverData {
-                        pose,
-                        hand: i,
-                        hand_pose,
-                    });
-                    self.drag = None;
-                    log::info!("Start space rotate");
+        }
+        // start space rotate
+        for (i, pointer) in app.input_state.pointers.iter().enumerate() {
+            if pointer.now.space_rotate {
+                let Ok(pose) = monado
+                    .ipc
+                    .get_reference_space_offset(ReferenceSpaceType::Stage)
+                    .log_err("Could not get reference space offset.")
+                    .map(|p| {
+                        Affine3A::from_rotation_translation(p.orientation.into(), p.position.into())
+                    })
+                else {
                     return;
-                }
+                };
+
+                let hand_pose = pose * pointer.raw_pose;
+                self.rotate = Some(MoverData {
+                    pose,
+                    hand: i,
+                    hand_pose,
+                });
+                self.drag = None;
+                log::info!("Start space rotate");
+                return;
             }
         }
 
@@ -226,7 +238,7 @@ impl PlayspaceMover {
                         .openxr_space_center
                         .inverse()
                         .transform_vector3a(relative_pos),
-                    self.drag_offset.translation,
+                    self.drag_offset.matrix3,
                     app.delta_time,
                 );
 
@@ -284,9 +296,11 @@ impl PlayspaceMover {
             dragging: self.drag.is_some(),
             config: &app.session.config,
             floor_height: app.session.config.space_gravity_floor_height,
+            current_space_pos: self.drag_offset.translation,
+            current_playspace_rot: self.drag_offset.matrix3,
         }) {
             let before_pose = self.playspace_state.openxr_space_center * self.drag_offset;
-            self.drag_offset.translation = res.playspace_pos;
+            self.drag_offset.translation += res.playspace_pos_offset;
             let after_pose = self.playspace_state.openxr_space_center * self.drag_offset;
             apply_offset(after_pose, &mut monado.ipc);
 
@@ -405,6 +419,7 @@ impl PlayspaceMover {
             * Affine3A::from_rotation_translation(Quat::from_rotation_y(yaw), horizontal);
         let calibration = stage * self.drag_offset.inverse();
         self.set_calibration(app, overlays, calibration);
+        self.gravity.reset();
     }
 
     pub fn reset_offset(
