@@ -3,10 +3,9 @@ pub mod dmabuf;
 
 use std::{collections::HashMap, sync::Arc};
 
-use smallvec::SmallVec;
 use wgui::gfx::{
-    BufferUsage, BuiltCommandBuffer, Format, GpuSubmission, ShaderModule, Vert2Buf, Vert2Uv, WGfx,
-    WGfxCreateInfo,
+    BufferUsage, BuiltCommandBuffer, CommandPool, Format, GpuSubmission, QueueType, ShaderModule,
+    Vert2Buf, Vert2Uv, WGfx, WGfxCreateInfo,
 };
 use wlx_capture::DrmFormat;
 
@@ -17,6 +16,7 @@ use crate::shaders::{
 use dmabuf::get_drm_formats;
 
 pub struct WGfxExtras {
+    pub gfx_pool: CommandPool,
     pub shaders: HashMap<&'static str, Arc<ShaderModule>>,
     pub drm_formats: Arc<[DrmFormat]>,
     pub quad_verts: Vert2Buf,
@@ -25,6 +25,7 @@ pub struct WGfxExtras {
 
 impl WGfxExtras {
     pub fn new(gfx: &Arc<WGfx>) -> anyhow::Result<Self> {
+        let gfx_pool = gfx.create_command_pool(QueueType::Graphics)?;
         let mut shaders = HashMap::new();
         shaders.insert("vert_quad", vert_quad::load(gfx)?);
         shaders.insert("frag_color", frag_color::load(gfx)?);
@@ -65,6 +66,7 @@ impl WGfxExtras {
         }
 
         Ok(Self {
+            gfx_pool,
             shaders,
             drm_formats,
             quad_verts,
@@ -188,29 +190,21 @@ pub fn init_openvr_graphics(
 
 #[derive(Default)]
 pub struct GpuFutures {
-    command_buffers: Vec<Arc<BuiltCommandBuffer>>,
+    submissions: Vec<GpuSubmission>,
 }
 
 impl GpuFutures {
-    pub fn execute(&mut self, command_buffer: Arc<BuiltCommandBuffer>) {
-        self.command_buffers.push(command_buffer);
-    }
-
-    pub fn execute_results(&mut self, results: SmallVec<[Arc<BuiltCommandBuffer>; 2]>) {
-        self.command_buffers.extend(results);
-    }
-
-    pub fn submit(self, gfx: &WGfx) -> anyhow::Result<Option<GpuSubmission>> {
-        if self.command_buffers.is_empty() {
-            return Ok(None);
-        }
-        gfx.submit(self.command_buffers).map(Some)
-    }
-
-    pub fn wait(self, gfx: &WGfx) -> anyhow::Result<()> {
-        if let Some(submission) = self.submit(gfx)? {
-            submission.wait()?;
-        }
+    pub fn execute(&mut self, command_buffer: Arc<BuiltCommandBuffer>) -> anyhow::Result<()> {
+        self.submissions
+            .push(GpuSubmission::submit(vec![command_buffer])?);
         Ok(())
+    }
+
+    pub fn add(&mut self, submission: GpuSubmission) {
+        self.submissions.push(submission);
+    }
+
+    pub fn wait(mut self) -> anyhow::Result<()> {
+        GpuSubmission::wait_all(&mut self.submissions)
     }
 }

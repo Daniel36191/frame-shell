@@ -93,7 +93,7 @@ impl ComponentTrait for ComponentColorSelector {
 
 		self.data.button.set_text(
 			&mut data.layout.common(),
-			Translation::from_raw_text_string(state.color.to_hex_rgb()),
+			Translation::from_raw_text(state.color.to_hex_rgb()),
 		);
 
 		self
@@ -153,9 +153,8 @@ impl ComponentColorSelector {
 
 		let parser_state = parser::parse_from_assets(
 			&ParseDocumentParams {
-				globals: layout.state.globals.clone(),
 				path: AssetPathRef::WguiInternal("wgui/color_selector.xml"),
-				extra: Default::default(),
+				extra: None,
 			},
 			layout,
 			id_content,

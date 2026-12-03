@@ -28,30 +28,16 @@ impl Translation {
 		}
 	}
 
-	pub const fn from_raw_text_rc(text: Rc<str>) -> Self {
-		Self {
-			text,
-			translated: false,
-		}
-	}
-
-	pub fn from_raw_text_string(text: String) -> Self {
+	pub fn from_raw_text<T: Into<Rc<str>>>(text: T) -> Self {
 		Self {
 			text: text.into(),
 			translated: false,
 		}
 	}
 
-	pub fn from_raw_text(text: &str) -> Self {
+	pub fn from_translation_key<T: Into<Rc<str>>>(key: T) -> Self {
 		Self {
-			text: Rc::from(text),
-			translated: false,
-		}
-	}
-
-	pub fn from_translation_key(key: &str) -> Self {
-		Self {
-			text: Rc::from(key),
+			text: key.into(),
 			translated: true,
 		}
 	}
@@ -69,6 +55,16 @@ pub trait LangsList {
 }
 
 impl Locale {
+	#[must_use]
+	/// Returns a clone of `self` without `region`
+	pub fn without_region(&self) -> Locale {
+		Locale {
+			lang: self.lang.clone(),
+			region: None,
+			matched: self.matched.clone(),
+		}
+	}
+
 	fn match_locale<'o>(
 		default_lang: &'static str,
 		lang: &str,

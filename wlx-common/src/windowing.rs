@@ -6,7 +6,7 @@ use crate::{common::LeftRight, config::DefaultPositioning};
 
 #[derive(Clone, Copy, Debug, Default, Serialize, Deserialize)]
 pub enum Positioning {
-	/// Stays in place, recenters relative to HMD
+	/// Freely grabbed, but stored relative to the anchor and moves with it.
 	#[default]
 	Floating,
 	/// Stays in place, recenters relative to anchor. Follows anchor during anchor grab.
@@ -101,8 +101,6 @@ pub struct OverlayWindowState {
 	pub angle_fade: bool,
 	#[serde(default)]
 	pub align_to_hmd: bool,
-	#[serde(default)]
-	pub keep_visible_when_hidden: bool,
 }
 
 impl Default for OverlayWindowState {
@@ -119,7 +117,6 @@ impl Default for OverlayWindowState {
 			block_input: true,
 			angle_fade: false,
 			align_to_hmd: false,
-			keep_visible_when_hidden: false,
 		}
 	}
 }

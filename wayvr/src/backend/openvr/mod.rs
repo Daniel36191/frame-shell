@@ -14,6 +14,7 @@ use smallvec::smallvec;
 use wgui::i18n::Translation;
 use wlx_common::{dash_interface::InterfaceFeats, overlays::ToastTopic};
 
+use crate::system::SystemTaskManager;
 use crate::{
     Args, FRAME_COUNTER, RUNNING, XrBackend,
     backend::{
@@ -30,7 +31,7 @@ use crate::{
     },
     config::{save_settings, save_state},
     graphics::{GpuFutures, init_openvr_graphics},
-    overlays::toast::Toast,
+    overlays::{osd::Osd, toast::Toast},
     state::AppState,
     windowing::{
         backend::{RenderResources, RenderTarget, ShouldRender},
@@ -110,7 +111,7 @@ pub fn openvr_run(args: &Args, params: RunParams) -> Result<(), BackendError> {
 
     app.late_init();
 
-    if args.install {
+    if args.skip_manifest {
         let _ = install_manifest(&mut app_mgr);
     }
 
@@ -144,7 +145,7 @@ pub fn openvr_run(args: &Args, params: RunParams) -> Result<(), BackendError> {
     let mut next_device_update = Instant::now();
     let mut due_tasks = VecDeque::with_capacity(4);
 
-    let mut lines = LinePool::new(app.gfx.clone())?;
+    let mut lines = LinePool::new(&app.gfx_extras.gfx_pool)?;
     let pointer_lines = [lines.allocate(), lines.allocate()];
     let mut current_lines = Vec::with_capacity(2);
     let mut last_frame_time = Instant::now();
@@ -193,12 +194,13 @@ pub fn openvr_run(args: &Args, params: RunParams) -> Result<(), BackendError> {
                             let ipd = (ipd * 1000.0).round();
                             if (ipd - app.input_state.ipd).abs() > 0.05 {
                                 log::info!("IPD: {:.1} mm -> {:.1} mm", app.input_state.ipd, ipd);
-                                Toast::new(
-                                    ToastTopic::IpdChange,
-                                    Some(Translation::from_raw_text("IPD")),
-                                    Translation::from_raw_text_string(format!("{ipd:.1} mm")),
-                                )
-                                .submit(&mut app);
+                                Osd {
+                                    topic: ToastTopic::IpdChange,
+                                    title: "IPD".into(),
+                                    value: format!("{ipd:.1} mm"),
+                                    level: None,
+                                }
+                                .show(&mut app);
                             }
                             app.input_state.ipd = ipd;
                         }
@@ -260,6 +262,7 @@ pub fn openvr_run(args: &Args, params: RunParams) -> Result<(), BackendError> {
                 TaskType::Input(task) => {
                     app.input_state.handle_task(task);
                 }
+                TaskType::System(task) => SystemTaskManager::handle_task(task)?,
                 TaskType::Overlay(task) => {
                     overlays.handle_task(&mut app, task)?;
                 }
@@ -377,15 +380,15 @@ pub fn openvr_run(args: &Args, params: RunParams) -> Result<(), BackendError> {
                 let tgt = RenderTarget {
                     views: smallvec![o.ensure_staging_image(&mut app, meta.extent)?],
                 };
-                let mut rdr = RenderResources::new(app.gfx.clone(), tgt, &meta)?;
+                let mut rdr = RenderResources::new(&app.gfx_extras.gfx_pool, tgt, &meta)?;
                 o.render(&mut app, &mut rdr)?;
                 o.data.image_dirty = true;
-                futures.execute_results(rdr.end()?);
+                futures.add(rdr.end_with_layout(wgui::gfx::ImageLayout::TransferSrc)?);
             }
         }
 
         log::trace!("Rendering overlays");
-        futures.wait(&app.gfx)?;
+        futures.wait()?;
 
         overlays.values_mut().for_each(|o| {
             if !(dashboard_hidden || o.data.always_visible) {
@@ -410,6 +413,9 @@ pub fn openvr_run(args: &Args, params: RunParams) -> Result<(), BackendError> {
 
     log::warn!("OpenVR shutdown");
     unsafe { context.shutdown() };
+
+    // stop capture threads before vulkan shutdown
+    drop(overlays);
 
     Ok(())
 }

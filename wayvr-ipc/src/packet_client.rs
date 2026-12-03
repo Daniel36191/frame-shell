@@ -49,20 +49,12 @@ pub enum HandsfreeParams {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct WvrProcessLaunchParams {
 	pub name: String,
-	pub exec: String,
+	pub argv: Vec<String>,
 	pub env: Vec<String>,
-	pub args: String,
 	pub icon: Option<String>,
 	pub resolution: [u32; 2],
 	pub pos_mode: PositionMode,
 	pub userdata: HashMap<String, String>,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct WvrPinLaunchParams {
-	pub name: String,
-	pub app_id: String,
-	pub icon: Option<String>,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -73,40 +65,24 @@ pub struct WlxHapticsParams {
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
-pub enum WlxModifyPanelCommand {
+pub enum WlxPanelModifyCommand {
 	SetText(String),
 	SetColor(String),
 	SetImage(String),
 	SetVisible(bool),
 	SetStickyState(bool),
-	/// Value of a slider, checkbox or radio group
-	SetValue(String),
-	/// Height of an element: pixels, or a percentage of its parent with `%`
-	SetHeight(String),
-	/// Content of a <sprite> or <image>: svg, gif, png, jpeg or webp data
-	SetImageData(#[serde(with = "base64_bytes")] Vec<u8>),
-}
-
-/// Image data as a base64 string rather than a JSON number array
-mod base64_bytes {
-	use base64::{Engine, engine::general_purpose::STANDARD};
-	use serde::{Deserialize, Deserializer, Serializer};
-
-	pub fn serialize<S: Serializer>(bytes: &[u8], serializer: S) -> Result<S::Ok, S::Error> {
-		serializer.serialize_str(&STANDARD.encode(bytes))
-	}
-
-	pub fn deserialize<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Vec<u8>, D::Error> {
-		let text = <&str>::deserialize(deserializer)?;
-		STANDARD.decode(text).map_err(serde::de::Error::custom)
-	}
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
-pub struct WlxModifyPanelParams {
+pub struct WlxPanelReloadParams {
+	pub overlay: String,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct WlxPanelModifyParams {
 	pub overlay: String,
 	pub element: String,
-	pub command: WlxModifyPanelCommand,
+	pub command: WlxPanelModifyCommand,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -240,7 +216,8 @@ pub enum PacketClient {
 	WvrProcessTerminate(packet_server::WvrProcessHandle),
 	WvrInputCapture(bool),
 	WlxInputState(Serial),
-	WlxModifyPanel(WlxModifyPanelParams),
+	WlxPanelReload(WlxPanelReloadParams),
+	WlxPanelModify(WlxPanelModifyParams),
 	WlxDeviceHaptics(usize, WlxHapticsParams),
 	WlxShowHide,
 	WlxSwitchSet(Option<usize>),
@@ -250,6 +227,4 @@ pub enum PacketClient {
 	WlxWindowAttribGet(Serial, WlxWindowAttribGetParams),
 	WlxWindowAttribSet(Serial, WlxWindowAttribSetParams),
 	WlxOverlaySetVisible(String, bool),
-	/// Receive `CustomEvent`s with these names, or all of them for an empty list
-	CustomEventSubscribe(Vec<String>),
 }

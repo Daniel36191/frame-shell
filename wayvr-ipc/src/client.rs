@@ -38,7 +38,6 @@ pub struct WayVRClient {
 	cancel_tx: async_channel::Sender<()>,
 	exiting: bool,
 	queued_packets: DenseSlotMap<QueuedPacketHandle, QueuedPacket>,
-	custom_events: Option<async_channel::Sender<packet_server::CustomEvent>>,
 	pub auth: Option<AuthInfo>,
 }
 
@@ -149,7 +148,6 @@ impl WayVRClient {
 			cancel_tx,
 			exiting: false,
 			queued_packets: Default::default(),
-			custom_events: None,
 			auth: None,
 		}));
 
@@ -179,8 +177,6 @@ impl WayVRClient {
 			};
 
 			let result = smol::future::race(client_runner(client.clone()), cancel_fut).await;
-			// Ends custom event listeners along with the connection
-			client.lock().await.custom_events = None;
 
 			match result {
 				Ok(()) => {
@@ -245,12 +241,6 @@ impl WayVRClient {
 				anyhow::bail!(
 					"Server tried to send us a packet which is not a HandshakeSuccess or Disconnect"
 				);
-			}
-
-			if let PacketServer::CustomEvent(event) = &packet
-				&& let Some(events) = &client.custom_events
-			{
-				let _ = events.try_send(event.clone());
 			}
 
 			// queue packet to read if it contains a serial response
@@ -465,23 +455,20 @@ impl WayVRClient {
 		Ok(())
 	}
 
-	pub async fn fn_wlx_modify_panel(
+	pub async fn fn_wlx_panel_reload(
 		client: WayVRClientMutex,
-		params: packet_client::WlxModifyPanelParams,
+		params: packet_client::WlxPanelReloadParams,
 	) -> anyhow::Result<()> {
-		send_only!(client, &PacketClient::WlxModifyPanel(params));
+		send_only!(client, &PacketClient::WlxPanelReload(params));
 		Ok(())
 	}
 
-	/// Subscribes to panel `CustomEvent`s with these names (all for an empty list)
-	pub async fn fn_custom_event_subscribe(
+	pub async fn fn_wlx_panel_modify(
 		client: WayVRClientMutex,
-		names: Vec<String>,
-	) -> anyhow::Result<async_channel::Receiver<packet_server::CustomEvent>> {
-		let (sender, receiver) = async_channel::unbounded();
-		client.lock().await.custom_events = Some(sender);
-		send_only!(client, &PacketClient::CustomEventSubscribe(names));
-		Ok(receiver)
+		params: packet_client::WlxPanelModifyParams,
+	) -> anyhow::Result<()> {
+		send_only!(client, &PacketClient::WlxPanelModify(params));
+		Ok(())
 	}
 
 	pub async fn fn_wlx_window_state_get(

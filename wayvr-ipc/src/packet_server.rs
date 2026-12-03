@@ -20,14 +20,10 @@ pub struct Disconnect {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, Eq, PartialEq)]
-pub struct WvrProcessHandle {
-	pub user: u64,
-}
+pub struct WvrProcessHandle(pub u64);
 
 #[derive(Debug, Clone, Serialize, Deserialize, Eq, PartialEq)]
-pub struct WvrWindowHandle {
-	pub user: u64,
-}
+pub struct WvrWindowHandle(pub u64);
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct WvrWindow {
@@ -91,13 +87,6 @@ pub struct WlxInputState {
 	pub right: WlxInputStatePointer,
 }
 
-/// Sent by a panel action (`::IpcSend`, a slider's `_change`) to clients subscribed to its name
-#[derive(Clone, PartialEq, Debug, Serialize, Deserialize)]
-pub struct CustomEvent {
-	pub name: String,
-	pub value: String,
-}
-
 // "Wvr" prefixes are WayVR-specific
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -113,7 +102,6 @@ pub enum PacketServer {
 	WlxWindowAttribGetResponse(Serial, Result<packet_client::WlxWindowAttribValue, String>),
 	WlxWindowAttribSetResponse(Serial, Result<(), String>),
 	WvrStateChanged(WvrStateChanged),
-	CustomEvent(CustomEvent),
 }
 
 impl PacketServer {
@@ -130,7 +118,6 @@ impl PacketServer {
 			PacketServer::WlxWindowAttribGetResponse(serial, _) => Some(serial),
 			PacketServer::WlxWindowAttribSetResponse(serial, _) => Some(serial),
 			PacketServer::WvrStateChanged(_) => None,
-			PacketServer::CustomEvent(_) => None,
 		}
 	}
 }

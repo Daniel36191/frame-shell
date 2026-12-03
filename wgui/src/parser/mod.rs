@@ -40,6 +40,7 @@ use crate::{
 		widget_rectangle::parse_widget_rectangle,
 		widget_sprite::parse_widget_sprite,
 	},
+	rcstrmap::RcStrMap,
 	widget::ConstructEssentials,
 	windowing::context_menu,
 };
@@ -72,7 +73,7 @@ pub struct Template {
 }
 
 #[derive(Clone, Default)]
-pub struct TemplateParams(HashMap<Rc<str>, Rc<str>>);
+pub struct TemplateParams(RcStrMap);
 
 // Changelog:
 // v1: source paths are always relative to the assets root
@@ -82,6 +83,12 @@ pub struct TemplateParams(HashMap<Rc<str>, Rc<str>>);
 //
 #[derive(Clone, Copy)]
 pub struct Version(u32);
+
+impl Version {
+	pub const fn check_min(&self, ver: u32) -> bool {
+		self.0 >= ver
+	}
+}
 
 struct ParserFile {
 	version: Version,
@@ -112,7 +119,7 @@ pub struct ParserData {
 	pub components: Vec<Component>,
 	pub ids: HashMap<Rc<str>, WidgetID>,
 	pub templates: HashMap<Rc<str>, Rc<Template>>,
-	pub var_map: HashMap<Rc<str>, Rc<str>>,
+	pub var_map: RcStrMap,
 	macro_attribs: HashMap<Rc<str>, MacroAttribs>,
 }
 
@@ -123,10 +130,10 @@ pub trait Fetchable {
 	/// Fetch a component by widget ID (returns Component)
 	fn fetch_component_by_widget_id(&self, state: &LayoutState, widget_id: WidgetID) -> anyhow::Result<Component>;
 
-	/// Fetch a component by string ID and down‑cast it to a concrete component type `T` (see `components/mod.rs`)
+	/// Fetch a component by string ID and down-cast it to a concrete component type `T` (see `components/mod.rs`)
 	fn fetch_component_as<T: 'static>(&self, id: &str) -> anyhow::Result<Rc<T>>;
 
-	/// Fetch a component by widget ID and down‑cast it to a concrete component type `T` (see `components/mod.rs`)
+	/// Fetch a component by widget ID and down-cast it to a concrete component type `T` (see `components/mod.rs`)
 	fn fetch_component_from_widget_id_as<T: 'static>(
 		&self,
 		state: &LayoutState,
@@ -139,29 +146,31 @@ pub trait Fetchable {
 	/// Retrieve the widget associated with a string ID, returning a `WidgetPair` (id and widget itself)
 	fn fetch_widget(&self, state: &LayoutState, id: &str) -> anyhow::Result<WidgetPair>;
 
-	/// Retrieve a widget by string ID and down‑cast its inner value to type `T` (see `widget/mod.rs`)
+	/// Retrieve a widget by string ID and down-cast its inner value to type `T` (see `widget/mod.rs`)
 	fn fetch_widget_as<'a, T: 'static>(&self, state: &'a LayoutState, id: &str) -> anyhow::Result<RefMut<'a, T>>;
 }
 
 impl TemplateParams {
 	pub fn new() -> Self {
-		Self(HashMap::new())
+		Self(RcStrMap::new())
 	}
 
 	pub const fn from_hashmap(map: HashMap<Rc<str>, Rc<str>>) -> Self {
+		Self(RcStrMap::from_hashmap(map))
+	}
+
+	pub fn insert<K, V>(&mut self, key: K, value: V) -> Option<Rc<str>>
+	where
+		K: Into<Rc<str>>,
+		V: Into<Rc<str>>,
+	{
+		self.0.insert(key, value)
+	}
+}
+
+impl From<RcStrMap> for TemplateParams {
+	fn from(map: RcStrMap) -> Self {
 		Self(map)
-	}
-
-	pub fn insert(&mut self, key: &str, value: &str) -> Option<Rc<str>> {
-		self.0.insert(Rc::from(key), Rc::from(value))
-	}
-
-	pub fn insert_rc(&mut self, key: &str, value: Rc<str>) -> Option<Rc<str>> {
-		self.0.insert(Rc::from(key), value)
-	}
-
-	pub fn insert_str(&mut self, key: &str, value: String) -> Option<Rc<str>> {
-		self.0.insert(Rc::from(key), value.into())
 	}
 }
 
@@ -259,7 +268,7 @@ impl Fetchable for ParserData {
 	Make sure to store them somewhere in your code.
 */
 pub struct ParserState {
-	version: Version,
+	pub version: Version,
 	xml_path_source: AssetPathSource,
 	pub data: ParserData,
 	pub root_dir: AssetPathRc,
@@ -380,7 +389,7 @@ impl ParserState {
 				"cell" => {
 					let mut title: Option<Translation> = None;
 					let mut tooltip: Option<Translation> = None;
-					let mut action_name: Option<Rc<str>> = None;
+					let mut action = context_menu::Action::Empty;
 					let mut attribs = Vec::<AttribPair>::new();
 					let mut sprite_src_builtin: Option<Rc<str>> = None;
 
@@ -392,7 +401,7 @@ impl ParserState {
 							"translation" => title = Some(Translation::from_translation_key(value)),
 							"tooltip" => tooltip = Some(Translation::from_translation_key(value)),
 							"tooltip_str" => tooltip = Some(Translation::from_raw_text(value)),
-							"action" => action_name = Some(value.into()),
+							"action" => action = context_menu::Action::Named(value.into()),
 							"sprite_src_builtin" => sprite_src_builtin = Some(value.into()),
 							"skip" => {
 								let resolved = replace_vars(value, template_params);
@@ -414,7 +423,7 @@ impl ParserState {
 					cells.push(context_menu::Cell::Button(context_menu::Button {
 						title,
 						tooltip,
-						action_name,
+						action,
 						sprite_src_builtin,
 						attribs,
 					}));
@@ -466,7 +475,7 @@ impl Fetchable for ParserState {
 
 #[derive(Debug, Clone)]
 struct MacroAttribs {
-	attribs: HashMap<Rc<str>, Rc<str>>,
+	attribs: RcStrMap,
 }
 
 struct ParserContext<'a> {
@@ -531,7 +540,7 @@ impl ParserContext<'_> {
 	}
 
 	fn insert_var(&mut self, key: &str, value: &str) {
-		self.data_local.var_map.insert(Rc::from(key), Rc::from(value));
+		self.data_local.var_map.insert(key, value);
 	}
 
 	fn insert_macro_attrib(&mut self, name: Rc<str>, attribs: MacroAttribs) {
@@ -564,7 +573,7 @@ impl ParserContext<'_> {
 		}
 	}
 
-	fn populate_extra_variables(&mut self, other: &HashMap<Rc<str>, Rc<str>>) {
+	fn populate_extra_variables(&mut self, other: &RcStrMap) {
 		for (k, v) in other {
 			self.data_local.var_map.insert(k.clone(), v.clone());
 		}
@@ -731,17 +740,10 @@ fn parse_widget_other<'a>(
 		return Ok(()); // not critical
 	};
 
-	let template_params: HashMap<Rc<str>, Rc<str>> =
-		attribs.iter().map(|a| (a.attrib.clone(), a.value.clone())).collect();
+	let template_params: RcStrMap = attribs.iter().map(|a| (a.attrib.clone(), a.value.clone())).collect();
 
 	// parse template body
-	let res = parse_widget_other_internal(
-		&template,
-		TemplateParams::from_hashmap(template_params),
-		file,
-		ctx,
-		parent_id,
-	)?;
+	let res = parse_widget_other_internal(&template, TemplateParams::from(template_params), file, ctx, parent_id)?;
 
 	if let Some(children_parent_id) = res.template_children_parent_id {
 		let _ = parse_children(file, ctx, node, children_parent_id)?;
@@ -826,18 +828,30 @@ fn expand_path_from_kv(file: &ParserFile, attrib: &str, value: &str) -> AssetPat
 	match attrib {
 		"src_internal" => AssetPathRc::WguiInternal(expand_path(&par, AssetPathSource::Internal, value).into()),
 		"src_builtin" => AssetPathRc::BuiltIn(expand_path(&par, AssetPathSource::BuiltIn, value).into()),
-		"src" => AssetPathRc::FileOrBuiltIn(
-			expand_path(
-				&par,
-				if file.xml_path_source == AssetPathSource::Filesystem {
-					AssetPathSource::Filesystem // use filesystem for src="..." if the xml file resides on the filesystem too
+		"src" => {
+			// for filesystem paths, '@' expands to the xml document root dir
+			// calculate fallback in case if the filesystem expanded path doesn't exist
+			let fallback =
+				if file.version.0 >= 2 && file.xml_path_source == AssetPathSource::Filesystem && value.starts_with('@') {
+					Some(Rc::from(expand_path(&par, AssetPathSource::BuiltIn, value).as_path()))
 				} else {
-					AssetPathSource::BuiltIn // use builtin
-				},
-				value,
-			)
-			.into(),
-		),
+					None
+				};
+
+			AssetPathRc::FileOrBuiltIn {
+				path: expand_path(
+					&par,
+					if file.xml_path_source == AssetPathSource::Filesystem {
+						AssetPathSource::Filesystem // use filesystem for src="..." if the xml file resides on the filesystem too
+					} else {
+						AssetPathSource::BuiltIn // use builtin
+					},
+					value,
+				)
+				.into(),
+				fallback,
+			}
+		}
 		"src_ext" => AssetPathRc::File(expand_path(&par, AssetPathSource::Filesystem, value).into()),
 		_ => unreachable!(),
 	}
@@ -1077,7 +1091,7 @@ fn parse_tag_macro(file: &ParserFile, ctx: &mut ParserContext, node: roxmltree::
 	let mut macro_name: Option<Rc<str>> = None;
 
 	let attribs = process_attribs(file, ctx, &node, true);
-	let mut macro_attribs = HashMap::<Rc<str>, Rc<str>>::new();
+	let mut macro_attribs = RcStrMap::new();
 
 	for pair in attribs {
 		match pair.attrib.as_ref() {
@@ -1129,24 +1143,21 @@ fn parse_widget_universal(ctx: &mut ParserContext, widget: &WidgetPair, attribs:
 				ctx.insert_id(&pair.value, widget.id);
 			}
 			"new_pass" => {
-				if let Some(num) = parse_i32(&pair.value) {
-					widget.widget.state().flags.new_pass = num != 0;
-				} else {
-					ctx.print_invalid_attrib(tag_name, &pair.attrib, &pair.value);
+				let mut b = false;
+				if ctx.parse_check_bool(tag_name, &pair.attrib, &pair.value, &mut b) {
+					widget.widget.state().flags.new_pass = b;
 				}
 			}
 			"interactable" => {
-				if let Some(num) = parse_i32(&pair.value) {
-					widget.widget.state().flags.interactable = num != 0;
-				} else {
-					ctx.print_invalid_attrib(tag_name, &pair.attrib, &pair.value);
+				let mut b = false;
+				if ctx.parse_check_bool(tag_name, &pair.attrib, &pair.value, &mut b) {
+					widget.widget.state().flags.interactable = b;
 				}
 			}
 			"consume_mouse_events" => {
-				if let Some(num) = parse_i32(&pair.value) {
-					widget.widget.state().flags.consume_mouse_events = num != 0;
-				} else {
-					ctx.print_invalid_attrib(tag_name, &pair.attrib, &pair.value);
+				let mut b = false;
+				if ctx.parse_check_bool(tag_name, &pair.attrib, &pair.value, &mut b) {
+					widget.widget.state().flags.consume_mouse_events = b;
 				}
 			}
 			_ => {}
@@ -1218,6 +1229,7 @@ fn parse_child<'a>(
 		"CheckBox" => (
 			Default::default(),
 			Some(parse_component_checkbox(
+				file,
 				ctx,
 				parent_id,
 				&attribs,
@@ -1228,6 +1240,7 @@ fn parse_child<'a>(
 		"RadioBox" => (
 			Default::default(),
 			Some(parse_component_checkbox(
+				file,
 				ctx,
 				parent_id,
 				&attribs,
@@ -1272,7 +1285,8 @@ fn parse_child<'a>(
 
 	// check for custom attributes (if the callback is set)
 	if let Some(widget_id) = new_widget_id
-		&& let Some(on_custom_attribs) = &ctx.doc_params.extra.on_custom_attribs
+		&& let Some(extra) = ctx.doc_params.extra
+		&& let Some(on_custom_attribs) = &extra.on_custom_attribs
 	{
 		let mut pairs = SmallVec::<[AttribPair; 4]>::new();
 
@@ -1280,7 +1294,7 @@ fn parse_child<'a>(
 			if !pair.attrib.starts_with('_') || pair.attrib.is_empty() {
 				continue;
 			}
-			pairs.push(pair.clone());
+			pairs.push(pair);
 		}
 
 		if !pairs.is_empty() {
@@ -1425,16 +1439,31 @@ pub type OnCustomAttribsFunc = Rc<dyn Fn(CustomAttribsInfo)>;
 #[derive(Default, Clone)]
 pub struct ParseDocumentExtra {
 	pub on_custom_attribs: Option<OnCustomAttribsFunc>, // all attributes with '_' character prepended
-	pub dev_mode: bool,
-	pub extra_vars: HashMap<Rc<str>, Rc<str>>,
+	pub extra_vars: RcStrMap,
+	pub template_params: TemplateParams,
 	pub root_dir: Option<AssetPathRc>,
 }
 
-// filled-in by you in `new_layout_from_assets` function
+// filled-in by you in the `new_layout_from_assets` function
 pub struct ParseDocumentParams<'a> {
-	pub globals: WguiGlobals,      // mandatory field
-	pub path: AssetPathRef<'a>,    // XML path, mandatory field
-	pub extra: ParseDocumentExtra, // optional field, can be Default-ed
+	pub path: AssetPathRef<'a>,                // XML path, mandatory field
+	pub extra: Option<&'a ParseDocumentExtra>, // optional field, can be Default-ed
+}
+
+impl<'a> ParseDocumentParams<'a> {
+	pub const fn builtin(path: &'a str) -> Self {
+		Self {
+			path: AssetPathRef::BuiltIn(path),
+			extra: None,
+		}
+	}
+
+	pub const fn builtin_extra(path: &'a str, extra: &'a ParseDocumentExtra) -> Self {
+		Self {
+			path: AssetPathRef::BuiltIn(path),
+			extra: Some(extra),
+		}
+	}
 }
 
 pub fn parse_from_assets(
@@ -1444,15 +1473,18 @@ pub fn parse_from_assets(
 ) -> anyhow::Result<ParserState> {
 	let parser_data = ParserData::default();
 	let mut ctx = create_default_context(doc_params, layout, &parser_data);
-	ctx.populate_extra_variables(&doc_params.extra.extra_vars);
 
 	let xml_path = doc_params.path.to_rc();
 	let xml_dir = xml_path.strip_filename();
-	let root_dir = if let Some(root_dir) = &doc_params.extra.root_dir {
-		root_dir.clone()
-	} else {
-		xml_path.replace_path(Path::new("/").into())
-	};
+
+	let mut root_dir = None;
+
+	if let Some(extra) = doc_params.extra {
+		ctx.populate_extra_variables(&extra.extra_vars);
+		root_dir.clone_from(&extra.root_dir);
+	}
+
+	let root_dir = root_dir.unwrap_or_else(|| xml_path.replace_path(Path::new("/").into()));
 
 	let (file, node_layout) = get_doc_from_xml_asset_path(&ctx, &root_dir, doc_params.path)?;
 	parse_document_root(&file, &mut ctx, parent_id, node_layout)?;
@@ -1473,10 +1505,11 @@ pub fn parse_from_assets(
 }
 
 pub fn new_layout_from_assets(
+	globals: &WguiGlobals,
 	doc_params: &ParseDocumentParams,
 	layout_params: LayoutParams,
 ) -> anyhow::Result<(Layout, ParserState)> {
-	let mut layout = Layout::new(doc_params.globals.clone(), layout_params)?;
+	let mut layout = Layout::new(globals.clone(), layout_params)?;
 	let widget = layout.content_root_widget;
 	let state = parse_from_assets(doc_params, &mut layout, widget)?;
 	Ok((layout, state))
@@ -1527,7 +1560,7 @@ fn get_doc_from_xml_asset_path(
 	let file = ParserFile {
 		document: document.clone(),
 		xml_path_source,
-		template_parameters: TemplateParams::new(),
+		template_parameters: ctx.doc_params.extra.map_or_default(|e| e.template_params.clone()),
 		root_dir: root_dir.clone(),
 		xml_path,
 		xml_dir,

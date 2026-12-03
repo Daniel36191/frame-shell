@@ -8,13 +8,11 @@ use idmap_derive::IntegerId;
 use smallvec::{SmallVec, smallvec};
 use strum::{AsRefStr, EnumIs};
 use wayvr_ipc::packet_client::{HandsfreeAction, HandsfreeParams};
-use wayvr_openxr_layer_common::BlockMode;
 use wlx_common::common::LeftRight;
 use wlx_common::windowing::{OverlayWindowState, Positioning};
 
 use crate::backend::task::{InputTask, OverlayTask};
 use crate::overlays::anchor::{ANCHOR_NAME, GRAB_HELP_NAME};
-use crate::overlays::keyboard::KEYBOARD_NAME;
 use crate::overlays::watch::WATCH_NAME;
 use crate::state::{AppSession, AppState};
 use crate::subsystem::hid::WheelDelta;
@@ -79,6 +77,13 @@ pub struct InputState {
     disable_lerp_until: Instant,
     pub head_yaw_total: f64,
     head_last_yaw: Option<f64>,
+    pub head: HeadInput,
+}
+
+#[derive(Debug, Clone, Copy, Default)]
+pub struct HeadInput {
+    pub now: PointerState,
+    pub before: PointerState,
 }
 
 impl InputState {
@@ -95,7 +100,16 @@ impl InputState {
             disable_lerp_until: Instant::now(),
             head_yaw_total: 0.0,
             head_last_yaw: None,
+            head: HeadInput::default(),
         }
+    }
+
+    pub fn just_pressed(&self, action: impl Fn(&PointerState) -> bool) -> bool {
+        self.pointers
+            .iter()
+            .map(|p| (&p.now, &p.before))
+            .chain(std::iter::once((&self.head.now, &self.head.before)))
+            .any(|(now, before)| action(now) && !action(before))
     }
 
     pub fn should_disable_lerp(&self) -> bool {
@@ -192,6 +206,7 @@ impl InputState {
     pub const fn pre_update(&mut self) {
         self.pointers[0].before = self.pointers[0].now;
         self.pointers[1].before = self.pointers[1].now;
+        self.head.before = self.head.now;
     }
 
     pub fn post_update(&mut self, session: &AppSession) {
@@ -201,18 +216,18 @@ impl InputState {
             #[cfg(debug_assertions)]
             debug_print_hand(hand);
 
-            if hand.now.any_click() {
+            if hand.now.click {
                 hand.last_click = Instant::now();
             }
 
             // Prevent the mode from changing during a click
-            if !hand.before.any_click() {
-                if hand.now.click_right || hand.now.click_modifier_right {
+            if !hand.before.click {
+                if hand.now.click_modifier_right {
                     hand.interaction.mode = PointerMode::Right;
                     continue;
                 }
 
-                if hand.now.click_middle || hand.now.click_modifier_middle {
+                if hand.now.click_modifier_middle {
                     hand.interaction.mode = PointerMode::Middle;
                     continue;
                 }
@@ -271,12 +286,6 @@ fn debug_print_hand(hand: &Pointer) {
         if hand.now.click != hand.before.click {
             log::debug!("Hand {}: click {}", hand.idx, hand.now.click);
         }
-        if hand.now.click_right != hand.before.click_right {
-            log::debug!("Hand {}: click_right {}", hand.idx, hand.now.click_right);
-        }
-        if hand.now.click_middle != hand.before.click_middle {
-            log::debug!("Hand {}: click_middle {}", hand.idx, hand.now.click_middle);
-        }
         if hand.now.grab != hand.before.grab {
             log::debug!("Hand {}: grab {}", hand.idx, hand.now.grab);
         }
@@ -327,10 +336,7 @@ pub struct InteractionState {
     pub grabbed: Option<GrabData>,
     pub clicked_id: Option<OverlayID>,
     pub hovered_id: Option<OverlayID>,
-    /// For a button bound to both click and space_drag: whether its current press clicks (true) or drags (false)
-    pub shared_press_clicks: Option<bool>,
-    /// How much of this hand's input is withheld from the running game.
-    pub block_input: BlockMode,
+    pub should_block_input: bool,
     pub should_block_poses: bool,
     pub kbd_block_activated: bool,
 }
@@ -342,8 +348,7 @@ impl Default for InteractionState {
             grabbed: None,
             clicked_id: None,
             hovered_id: None,
-            shared_press_clicks: None,
-            block_input: BlockMode::None,
+            should_block_input: false,
             should_block_poses: false,
             kbd_block_activated: false,
         }
@@ -397,8 +402,6 @@ pub struct PointerState {
     pub scroll_x: f32,
     pub scroll_y: f32,
     pub click: bool,
-    pub click_right: bool,
-    pub click_middle: bool,
     pub grab: bool,
     pub grab_float: bool,
     pub alt_click: bool,
@@ -410,12 +413,8 @@ pub struct PointerState {
     pub click_modifier_right: bool,
     pub click_modifier_middle: bool,
     pub move_mouse: bool,
-}
-
-impl PointerState {
-    pub const fn any_click(&self) -> bool {
-        self.click || self.click_right || self.click_middle
-    }
+    pub volume_up: bool,
+    pub volume_down: bool,
 }
 
 #[derive(Debug, Clone, Copy, Default)]
@@ -555,7 +554,7 @@ where
     let pending_haptics = pointer.pending_haptics.take();
 
     if !pointer.tracked {
-        pointer.interaction.block_input = BlockMode::None;
+        pointer.interaction.should_block_input = false;
         pointer.interaction.should_block_poses = false;
         pointer.interaction.kbd_block_activated = false;
         return (None, pending_haptics); // no hit
@@ -630,27 +629,16 @@ where
     }
 
     if let Some(state) = hovered.config.active_state.as_ref() {
-        pointer.interaction.block_input = if !state.block_input {
-            BlockMode::None
-        } else if hovered.config.name.as_ref() == WATCH_NAME {
-            // The watch sits in the corner of your vision the whole time, so
-            // taking every input away while it is merely hovered is too much:
-            // only the trigger it actually clicks with is worth withholding.
-            if app.session.config.block_game_input_ignore_watch {
-                BlockMode::None
-            } else {
-                BlockMode::TriggerOnly
-            }
-        } else {
-            BlockMode::All
-        };
+        pointer.interaction.should_block_input = state.block_input
+            && (hovered.config.name.as_ref() != WATCH_NAME
+                || !app.session.config.block_game_input_ignore_watch);
 
         pointer.interaction.should_block_poses = state.block_input
             && app.session.config.block_poses_on_kbd_interaction
             && hovered.config.category == OverlayCategory::Keyboard
             && pointer.interaction.kbd_block_activated;
     } else {
-        pointer.interaction.block_input = BlockMode::None;
+        pointer.interaction.should_block_input = false;
         pointer.interaction.should_block_poses = false;
     }
 
@@ -688,26 +676,16 @@ where
 
     handle_scroll(&hit, hovered, app);
 
-    let mut click_haptics = None;
-
     // click / release
     let pointer = &mut app.input_state.pointers[hit.pointer];
-    if pointer.now.any_click() && !pointer.before.any_click() {
+    if pointer.now.click && !pointer.before.click {
         pointer.interaction.clicked_id = Some(hit.overlay);
         if hovered.config.category == OverlayCategory::Keyboard {
             pointer.interaction.kbd_block_activated = true;
         }
         update_focus(app, hovered.config.input_focus);
         hovered.config.backend.on_pointer(app, &hit, true);
-
-        if hovered.config.name.as_ref() == KEYBOARD_NAME {
-            click_haptics = Some(Haptics {
-                intensity: 0.08,
-                duration: 0.03,
-                frequency: 8.0,
-            });
-        }
-    } else if !pointer.now.any_click() && pointer.before.any_click() {
+    } else if !pointer.now.click && pointer.before.click {
         // send release event to overlay that was originally clicked
         if let Some(clicked_id) = pointer.interaction.clicked_id.take() {
             if let Some(clicked) = overlays.mut_by_id(clicked_id) {
@@ -718,10 +696,7 @@ where
         }
     }
 
-    (
-        Some((hit, raw_hit)),
-        haptics.or(click_haptics).or(pending_haptics),
-    )
+    (Some((hit, raw_hit)), haptics.or(pending_haptics))
 }
 
 fn handle_no_hit<O>(
@@ -742,14 +717,14 @@ fn handle_no_hit<O>(
     }
 
     let pointer = &mut app.input_state.pointers[pointer_idx];
-    pointer.interaction.block_input = BlockMode::None;
+    pointer.interaction.should_block_input = false;
     pointer.interaction.should_block_poses = false;
     pointer.interaction.kbd_block_activated = false;
 
     // in case click released while not aiming at anything
     // send release event to overlay that was originally clicked
-    if !pointer.now.any_click()
-        && pointer.before.any_click()
+    if !pointer.now.click
+        && pointer.before.click
         && let Some(clicked_id) = pointer.interaction.clicked_id.take()
         && let Some(clicked) = overlays.mut_by_id(clicked_id)
     {
@@ -918,11 +893,11 @@ fn start_grab(par: StartGrabParams) {
     // - not in editmode
     // - not using grab_float
     // - grabbing with one hand. (grabbing with the 2nd hand will grab the individual overlay instead)
-    let grab_anchor = !par.edit_mode
-        && !par.grab_float
-        && !app.anchor_grabbed
-        && matches!(state.positioning, Positioning::Anchored)
-        && !(app.session.config.middle_grabs_single
+    let grab_anchor = !(par.edit_mode
+        || par.grab_float
+        || app.anchor_grabbed
+        || !matches!(state.positioning, Positioning::Anchored)
+        || app.session.config.middle_grabs_single
             && pointer.interaction.mode == PointerMode::Middle);
 
     let relative_grab_transform = if grab_anchor {
@@ -971,7 +946,7 @@ fn start_grab(par: StartGrabParams) {
     )));
 
     if let Some(hand) = pointer.hand()
-        && !app.session.config.hide_grab_help
+        && app.session.config.show_grab_help
         && !pointer.handsfree
     {
         let pos = state.positioning;
@@ -1034,7 +1009,7 @@ where
         let scroll_factor = 90.0 * app.delta_time;
 
         if grab_anchor {
-            if pointer.now.any_click() {
+            if pointer.now.click {
                 pointer.interaction.mode = PointerMode::Special;
                 let grab_dist = grab_data.offset.translation.length().clamp(0.5, 5.0) * 0.2 + 0.4;
                 handle_scale(
@@ -1052,7 +1027,7 @@ where
                     pointer.now.scroll_y * scroll_factor * 0.02 * grab_dist;
                 grab_data.offset.translation.z = grab_data.offset.translation.z.min(-0.05);
             }
-            if pointer.now.click_right || pointer.now.click_modifier_right {
+            if pointer.now.click_modifier_right {
                 app.anchor = pointer.pose * grab_data.offset;
             } else {
                 app.anchor.translation =
@@ -1067,7 +1042,7 @@ where
             }
         } else {
             // single grab resize
-            if pointer.now.any_click() {
+            if pointer.now.click {
                 pointer.interaction.mode = PointerMode::Special;
                 let grab_dist = grab_data.offset.translation.length().clamp(0.5, 5.0) * 0.2 + 0.4;
                 handle_scale(
@@ -1085,7 +1060,7 @@ where
                     pointer.now.scroll_y * scroll_factor * 0.02 * grab_dist;
                 grab_data.offset.translation.z = grab_data.offset.translation.z.min(-0.05);
             }
-            if pointer.now.click_right || pointer.now.click_modifier_right {
+            if pointer.now.click_modifier_right {
                 overlay_state.transform = pointer.pose * grab_data.offset;
             } else {
                 let scale = scalar_scale(&overlay_state.transform);

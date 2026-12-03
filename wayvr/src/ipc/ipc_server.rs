@@ -10,10 +10,9 @@ use bytes::BufMut;
 use glam::Vec3A;
 use interprocess::local_socket::{self, ToNsName, traits::Listener};
 use smallvec::SmallVec;
-use std::cell::RefCell;
 use std::io::{Read, Write};
 use std::sync::atomic::{AtomicU64, Ordering};
-use wayvr_ipc::packet_client::HandsfreeParams;
+use wayvr_ipc::packet_client::{HandsfreeParams, WlxPanelReloadParams};
 use wayvr_ipc::{
     ipc::{self},
     packet_client::{self, PacketClient},
@@ -34,21 +33,6 @@ pub struct Connection {
     conn: local_socket::Stream,
     next_packet: Option<u32>,
     auth: Option<AuthInfo>,
-    custom_events: Option<Vec<String>>,
-}
-
-thread_local! {
-    static CUSTOM_EVENTS: RefCell<Vec<packet_server::CustomEvent>> = const { RefCell::new(Vec::new()) };
-}
-
-/// Queues a panel event for subscribed IPC clients, sent on the next IPC tick
-pub fn queue_custom_event(name: &str, value: &str) {
-    CUSTOM_EVENTS.with_borrow_mut(|events| {
-        events.push(packet_server::CustomEvent {
-            name: name.to_owned(),
-            value: value.to_owned(),
-        });
-    });
 }
 
 pub fn send_packet(conn: &mut local_socket::Stream, data: &[u8]) -> anyhow::Result<()> {
@@ -104,15 +88,9 @@ fn read_payload(conn: &mut local_socket::Stream, size: u32) -> anyhow::Result<Op
 
 pub struct TickParams<'a> {
     pub wvr_server: &'a mut WvrServerState,
-    #[allow(dead_code)]
-    pub tasks: &'a mut Vec<wayvr::TickTask>,
     pub signals: &'a SyncEventQueue<WayVRSignal>,
     pub input_state: &'a InputState,
     pub hid_wrapper: &'a mut HidWrapper,
-}
-
-pub fn gen_args_vec(input: &str) -> Vec<&str> {
-    input.split_whitespace().collect()
 }
 
 pub fn gen_env_vec(input: &[String]) -> Vec<(&str, &str)> {
@@ -129,7 +107,6 @@ impl Connection {
             conn,
             alive: true,
             auth: None,
-            custom_events: None,
             next_packet: None,
         }
     }
@@ -243,22 +220,11 @@ impl Connection {
         serial: ipc::Serial,
         packet_params: packet_client::WvrProcessLaunchParams,
     ) -> anyhow::Result<()> {
-        let args_vec = gen_args_vec(&packet_params.args);
-        let env_vec = gen_env_vec(&packet_params.env);
-
-        let res = params.wvr_server.spawn_process(
-            &packet_params.name,
-            &packet_params.exec,
-            &args_vec,
-            &env_vec,
-            packet_params.resolution,
-            packet_params.pos_mode,
-            None,
-            packet_params.icon.as_deref(),
-            packet_params.userdata,
-        );
-
-        let res = res.map(ProcessHandle::as_packet).map_err(|e| e.to_string());
+        let res = params
+            .wvr_server
+            .launch_process(packet_params)
+            .map(ProcessHandle::as_packet)
+            .map_err(|e| e.to_string());
 
         send_packet(
             &mut self.conn,
@@ -413,9 +379,13 @@ impl Connection {
             .send(WayVRSignal::SetOverlayVisible(overlay, visible));
     }
 
-    fn handle_wlx_panel(
+    fn handle_wlx_panel_reload(params: &mut TickParams, payload: WlxPanelReloadParams) {
+        params.signals.send(WayVRSignal::PanelReload(payload));
+    }
+
+    fn handle_wlx_panel_modify(
         params: &mut TickParams,
-        custom_params: packet_client::WlxModifyPanelParams,
+        custom_params: packet_client::WlxPanelModifyParams,
     ) {
         use crate::backend::task::{ModifyPanelCommand, ModifyPanelTask};
 
@@ -425,29 +395,20 @@ impl Connection {
                 overlay: custom_params.overlay,
                 element: custom_params.element,
                 command: match custom_params.command {
-                    packet_client::WlxModifyPanelCommand::SetText(text) => {
+                    packet_client::WlxPanelModifyCommand::SetText(text) => {
                         ModifyPanelCommand::SetText(text)
                     }
-                    packet_client::WlxModifyPanelCommand::SetImage(sprite) => {
+                    packet_client::WlxPanelModifyCommand::SetImage(sprite) => {
                         ModifyPanelCommand::SetImage(sprite)
                     }
-                    packet_client::WlxModifyPanelCommand::SetStickyState(sticky) => {
+                    packet_client::WlxPanelModifyCommand::SetStickyState(sticky) => {
                         ModifyPanelCommand::SetStickyState(sticky)
                     }
-                    packet_client::WlxModifyPanelCommand::SetVisible(visible) => {
+                    packet_client::WlxPanelModifyCommand::SetVisible(visible) => {
                         ModifyPanelCommand::SetVisible(visible)
                     }
-                    packet_client::WlxModifyPanelCommand::SetColor(color) => {
+                    packet_client::WlxPanelModifyCommand::SetColor(color) => {
                         ModifyPanelCommand::SetColor(color)
-                    }
-                    packet_client::WlxModifyPanelCommand::SetValue(value) => {
-                        ModifyPanelCommand::SetValue(value)
-                    }
-                    packet_client::WlxModifyPanelCommand::SetHeight(height) => {
-                        ModifyPanelCommand::SetHeight(height)
-                    }
-                    packet_client::WlxModifyPanelCommand::SetImageData(data) => {
-                        ModifyPanelCommand::SetImageData(data)
                     }
                 },
             }));
@@ -499,8 +460,11 @@ impl Connection {
             PacketClient::WlxSwitchSet(set) => {
                 Self::handle_wlx_switch_set(params, set);
             }
-            PacketClient::WlxModifyPanel(custom_params) => {
-                Self::handle_wlx_panel(params, custom_params);
+            PacketClient::WlxPanelReload(payload) => {
+                Self::handle_wlx_panel_reload(params, payload);
+            }
+            PacketClient::WlxPanelModify(custom_params) => {
+                Self::handle_wlx_panel_modify(params, custom_params);
             }
             PacketClient::WlxHandsfree(payload) => {
                 Self::handle_wlx_handsfree(params, payload);
@@ -519,9 +483,6 @@ impl Connection {
             }
             PacketClient::WlxOverlaySetVisible(overlay, visible) => {
                 Self::handle_wlx_overlay_set_visible(params, overlay, visible);
-            }
-            PacketClient::CustomEventSubscribe(names) => {
-                self.custom_events = Some(names);
             }
         }
 
@@ -652,23 +613,6 @@ impl WayVRServer {
     pub fn tick(&mut self, params: &mut TickParams) {
         self.accept_connections();
         self.tick_connections(params);
-        for event in CUSTOM_EVENTS.take() {
-            self.send_custom_event(&event);
-        }
-    }
-
-    fn send_custom_event(&mut self, event: &packet_server::CustomEvent) {
-        let data = ipc::data_encode(&PacketServer::CustomEvent(event.clone()));
-        for conn in &mut self.connections {
-            if conn.alive
-                && conn
-                    .custom_events
-                    .as_ref()
-                    .is_some_and(|names| names.is_empty() || names.contains(&event.name))
-            {
-                let _ = send_packet(&mut conn.conn, &data);
-            }
-        }
     }
 
     pub fn send_response(&mut self, connection_id: u64, packet: &PacketServer) {

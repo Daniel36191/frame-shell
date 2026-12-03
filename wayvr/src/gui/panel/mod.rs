@@ -1,13 +1,20 @@
 use super::timer::GuiTimer;
 use crate::{
     app_misc,
-    backend::input::{Haptics, HoverResult, PointerHit, PointerMode},
-    backend::task::ModifyPanelCommand,
+    backend::{
+        input::{Haptics, HoverResult, PointerHit, PointerMode},
+        task::{ModifyPanelCommand, OverlayTask, SpawnPos, TaskType},
+    },
+    overlays::custom::create_custom,
     state::AppState,
     subsystem::hid::WheelDelta,
-    windowing::backend::{
-        FrameMeta, OverlayBackend, OverlayEventData, OverlayLifetimeUpdate, RenderResources,
-        ShouldRender, ui_transform,
+    windowing::{
+        OverlaySelector,
+        backend::{
+            FrameMeta, OverlayBackend, OverlayEventData, OverlayLifetimeUpdate, RenderResources,
+            ShouldRender, ui_transform,
+        },
+        window::OverlayCategory,
     },
 };
 use anyhow::Context;
@@ -15,10 +22,9 @@ use button::setup_custom_button;
 use glam::{Affine2, Vec2, vec2};
 use idmap::IdMap;
 use label::setup_custom_label;
-use slider::setup_custom_slider;
-use std::{cell::RefCell, collections::HashMap, rc::Rc};
+use std::{cell::RefCell, rc::Rc, sync::Arc};
 use wgui::{
-    assets::AssetPathRef,
+    assets::{AssetPathRc, AssetPathRef},
     components::{
         button::ComponentButton, checkbox::ComponentCheckbox, radio_group::ComponentRadioGroup,
         slider::ComponentSlider,
@@ -33,6 +39,7 @@ use wgui::{
     i18n::Translation,
     layout::{Layout, LayoutParams, LayoutTask, LayoutUpdateParams, WidgetID},
     parser::{self, CustomAttribsInfoOwned, Fetchable, ParseDocumentExtra, ParserState},
+    rcstrmap::RcStrMap,
     renderer::{context::Context as WguiContext, text::custom_glyph::CustomGlyphData},
     widget::{
         EventResult, image::WidgetImage, label::WidgetLabel, rectangle::WidgetRectangle,
@@ -48,7 +55,6 @@ pub mod device_list;
 mod label;
 pub mod overlay_list;
 pub mod set_list;
-mod slider;
 
 const DEFAULT_MAX_SIZE: f32 = 2048.0;
 
@@ -98,8 +104,9 @@ pub struct NewGuiPanelParams<S> {
     pub on_custom_attrib: Option<OnCustomAttribFunc>, // used only in `new_from_template`
     pub resize_to_parent: bool,
     pub external_xml: bool,
+    pub external_dir: Option<AssetPathRc>,
     pub gui_scale: f32,
-    pub extra_vars: HashMap<Rc<str>, Rc<str>>,
+    pub extra_vars: RcStrMap,
 }
 
 impl<S> Default for NewGuiPanelParams<S> {
@@ -109,8 +116,9 @@ impl<S> Default for NewGuiPanelParams<S> {
             on_custom_attrib: None,
             resize_to_parent: false,
             external_xml: false,
+            external_dir: None,
             gui_scale: 1.0,
-            extra_vars: HashMap::default(),
+            extra_vars: RcStrMap::default(),
         }
     }
 }
@@ -131,21 +139,28 @@ impl<S: 'static> GuiPanel<S> {
             }
         });
 
+        #[allow(clippy::needless_update)]
+        let extra = wgui::parser::ParseDocumentExtra {
+            on_custom_attribs: Some(on_custom_attrib_inner.clone()),
+            extra_vars: params.extra_vars,
+            root_dir: params.external_dir,
+            ..Default::default()
+        };
+
         let doc_params = wgui::parser::ParseDocumentParams {
-            globals: app.wgui_globals.clone(),
             path: if params.external_xml {
                 AssetPathRef::File(path)
             } else {
-                AssetPathRef::FileOrBuiltIn(path)
+                AssetPathRef::FileOrBuiltIn {
+                    path,
+                    fallback: None,
+                }
             },
-            extra: wgui::parser::ParseDocumentExtra {
-                on_custom_attribs: Some(on_custom_attrib_inner.clone()),
-                extra_vars: params.extra_vars,
-                ..Default::default()
-            },
+            extra: Some(&extra),
         };
 
         let (mut layout, mut parser_state) = wgui::parser::new_layout_from_assets(
+            &app.wgui_globals,
             &doc_params,
             LayoutParams {
                 resize_to_parent: params.resize_to_parent,
@@ -158,7 +173,7 @@ impl<S: 'static> GuiPanel<S> {
 
             for (id, widget) in ids {
                 on_element_id(
-                    id.clone(),
+                    id,
                     widget,
                     &doc_params,
                     &mut layout,
@@ -186,7 +201,7 @@ impl<S: 'static> GuiPanel<S> {
             initialized: false,
             has_focus: [false, false],
             last_content_size: Vec2::ZERO,
-            doc_extra: Some(doc_params.extra),
+            doc_extra: Some(extra),
             custom_elems,
             extra_attribs: Default::default(),
             context_menu: Default::default(),
@@ -225,14 +240,6 @@ impl<S: 'static> GuiPanel<S> {
                     &self.on_custom_attrib_inner,
                     button,
                 );
-            } else if let Ok(slider) = self
-                .parser_state
-                .fetch_component_from_widget_id_as::<ComponentSlider>(
-                    &self.layout.state,
-                    elem.widget_id,
-                )
-            {
-                setup_custom_slider(&self.parser_state, elem, &slider);
             }
 
             if let Some(on_custom_attrib) = &self.on_custom_attrib {
@@ -270,6 +277,14 @@ impl<S: 'static> GuiPanel<S> {
         callback: EventCallback<AppState, S>,
     ) -> Option<EventListenerID> {
         self.layout.add_event_listener(widget_id, kind, callback)
+    }
+
+    pub fn context_menu_handle(&self) -> Rc<RefCell<ContextMenu>> {
+        self.context_menu.clone()
+    }
+
+    pub fn context_menu_custom_attribs(&self) -> parser::OnCustomAttribsFunc {
+        self.on_custom_attrib_inner.clone()
     }
 }
 
@@ -316,6 +331,8 @@ impl<S: 'static> OverlayBackend for GuiPanel<S> {
         while self.timestep.on_tick() {
             self.layout.tick()?;
         }
+
+        self.update_layout(app)?;
 
         if self.layout.content_size.x * self.layout.content_size.y == 0.0 {
             log::trace!("Unable to render: content size 0");
@@ -388,12 +405,9 @@ impl<S: 'static> OverlayBackend for GuiPanel<S> {
         let Some(on_notify) = self.on_notify.take() else {
             return Ok(());
         };
-        let result = on_notify(self, app, data);
-        // Restore `on_notify` even when the handler errors, otherwise a single
-        // failing event permanently disables all future notifications for this
-        // panel (the panel would silently drop every subsequent event).
+        on_notify(self, app, data)?;
         self.on_notify = Some(on_notify);
-        result
+        Ok(())
     }
 
     fn on_scroll(&mut self, app: &mut AppState, hit: &PointerHit, delta: WheelDelta) {
@@ -518,6 +532,34 @@ fn log_cmd_invalid_arg(
     );
 }
 
+pub fn custom_overlay_reload(app: &mut AppState, name: Arc<str>) {
+    app.tasks.enqueue(TaskType::Overlay(OverlayTask::Modify(
+        OverlaySelector::Name(name),
+        Box::new(|app, owc| {
+            if !matches!(owc.category, OverlayCategory::Panel) {
+                return;
+            }
+            let name = owc.name.clone();
+            app.tasks
+                .enqueue(TaskType::Overlay(OverlayTask::Drop(OverlaySelector::Name(
+                    name.clone(),
+                ))));
+            app.tasks.enqueue(TaskType::Overlay(OverlayTask::Spawn(
+                OverlaySelector::Name(owc.name.clone()),
+                SpawnPos::Spread,
+                Box::new(move |app| {
+                    if let Some(mut owc) = create_custom(app, name) {
+                        owc.show_on_spawn = true;
+                        Some(owc)
+                    } else {
+                        None
+                    }
+                }),
+            )));
+        }),
+    )));
+}
+
 pub fn apply_custom_command<T>(
     panel: &mut GuiPanel<T>,
     app: &mut AppState,
@@ -532,12 +574,12 @@ pub fn apply_custom_command<T>(
                 .parser_state
                 .fetch_widget_as::<WidgetLabel>(com.state, element)
             {
-                label.set_text(&mut com, Translation::from_raw_text(text));
+                label.set_text(&mut com, Translation::from_raw_text(text.as_str()));
             } else if let Ok(button) = panel
                 .parser_state
                 .fetch_component_as::<ComponentButton>(element)
             {
-                button.set_text(&mut com, Translation::from_raw_text(text));
+                button.set_text(&mut com, Translation::from_raw_text(text.as_str()));
             } else {
                 anyhow::bail!("No <label> or <Button> with such id.");
             }
@@ -611,45 +653,6 @@ pub fn apply_custom_command<T>(
                 .fetch_component_as::<ComponentRadioGroup>(element)
             {
                 radio.set_value(&mut com, value_str)?;
-            }
-        }
-        ModifyPanelCommand::SetHeight(height) => {
-            let wid = panel
-                .parser_state
-                .get_widget_id(element)
-                .context("No widget with such id.")?;
-            let height = match height.strip_suffix('%') {
-                Some(percent) => wgui::taffy::Dimension::percent(
-                    percent.trim().parse::<f32>().context("Not a valid percentage")? / 100.0,
-                ),
-                None => wgui::taffy::Dimension::length(
-                    height.trim().parse::<f32>().context("Not a valid number")?,
-                ),
-            };
-            com.alterables
-                .set_style(wid, wgui::event::StyleSetRequest::Height(height));
-            com.alterables.mark_redraw();
-        }
-        ModifyPanelCommand::SetImageData(bytes) => {
-            let pair = panel
-                .parser_state
-                .fetch_widget(com.state, element)
-                .context("No <sprite> or <image> with such id.")?;
-            // Cached by content, under a name per element
-            let key = format!("ipc:{element}");
-            let is_svg = bytes.iter().find(|b| !b.is_ascii_whitespace()) == Some(&b'<');
-            let data = if is_svg {
-                CustomGlyphData::from_bytes_svg(&app.wgui_globals, &key, bytes)
-            } else {
-                CustomGlyphData::from_bytes_raster(&app.wgui_globals, &key, bytes)
-            }
-            .context("Could not decode the image.")?;
-            if let Some(mut sprite) = pair.widget.get_as::<WidgetSprite>() {
-                sprite.set_content(com.alterables, Some(data));
-            } else if let Some(mut image) = pair.widget.get_as::<WidgetImage>() {
-                image.set_content(com.alterables, Some(data));
-            } else {
-                anyhow::bail!("No <sprite> or <image> with such id.");
             }
         }
         ModifyPanelCommand::GetValue => todo!(),

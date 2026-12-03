@@ -43,7 +43,6 @@ use crate::{
         },
     },
     config::{none_if_0, save_settings},
-    ipc::ipc_server::{gen_args_vec, gen_env_vec},
     state::AppState,
     subsystem::hid::WheelDelta,
     windowing::{
@@ -75,20 +74,10 @@ const GUI_SCALE: f32 = 2.0;
 
 impl DashFrontend {
     fn new(app: &mut AppState) -> anyhow::Result<Self> {
-        let mut interface = DashInterfaceLive::new();
-
-        if app.session.no_autostart {
-            log::info!("Not starting apps due to --no-autostart");
-        } else {
-            for p in app.session.config.autostart_apps.clone() {
-                let _ = interface.process_launch(app, false, p);
-            }
-        }
-
         let tutorial = !app.session.config.tutorial_graduated;
 
         let frontend = frontend::Frontend::new(frontend::InitParams {
-            interface: Box::new(interface),
+            interface: Box::new(DashInterfaceLive::new()),
             lang_provider: &WayVRLangProvider::from_config(&app.session.config),
             show_welcome: tutorial,
             has_monado: app.feats.xr_backend.is_open_xr(),
@@ -158,7 +147,7 @@ impl OverlayBackend for DashFrontend {
     }
 
     fn resume(&mut self, _app: &mut AppState) -> anyhow::Result<()> {
-        self.inner.layout.needs_redraw = true;
+        self.inner.layout.mark_redraw();
         self.timestep.reset();
         Ok(())
     }
@@ -331,7 +320,7 @@ fn tutorial_spawn_effect(app: &mut AppState) {
                 realign(&mut transform, hmd, 1.0, app.session.config.snap_angle_deg);
 
                 owc.active_state = Some(OverlayWindowState {
-                    saved_transform: Some(Affine3A::from_translation(vec3(0., -0.1, -0.9))),
+                    saved_transform: Some(Affine3A::from_translation(vec3(0., -0.1, -0.95))),
                     transform,
                     grabbable: true,
                     interactable: true,
@@ -369,7 +358,7 @@ pub fn create_dash_frontend(app: &mut AppState) -> anyhow::Result<OverlayWindowC
     Ok(OverlayWindowConfig {
         name: DASH_NAME.into(),
         default_state: OverlayWindowState {
-            transform: Affine3A::from_translation(vec3(0., 0., -0.9)),
+            transform: Affine3A::from_translation(vec3(0., 0., -0.1)),
             grabbable: true,
             interactable: true,
             positioning: Positioning::Floating,
@@ -393,6 +382,10 @@ impl DashInterfaceLive {
 impl DashInterface<AppState> for DashInterfaceLive {
     fn enumerate_vulkan_devices(&mut self, data: &mut AppState) -> anyhow::Result<Vec<String>> {
         data.gfx.enumerate_devices()
+    }
+
+    fn get_version_string(&self, _: &mut AppState) -> String {
+        crate::get_version_string()
     }
 
     fn window_list(&mut self, app: &mut AppState) -> anyhow::Result<Vec<WvrWindow>> {
@@ -438,28 +431,14 @@ impl DashInterface<AppState> for DashInterfaceLive {
         auto_start: bool,
         params: WvrProcessLaunchParams,
     ) -> anyhow::Result<WvrProcessHandle> {
-        let wvr_server = app.wvr_server.as_mut().unwrap();
-
-        let args_vec = gen_args_vec(&params.args);
-        let env_vec = gen_env_vec(&params.env);
-
         if auto_start {
             app.session.config.autostart_apps.push(params.clone());
             save_settings(&app.session.config)?;
         }
 
+        let wvr_server = app.wvr_server.as_mut().unwrap();
         wvr_server
-            .spawn_process(
-                &params.name,
-                &params.exec,
-                &args_vec,
-                &env_vec,
-                params.resolution,
-                params.pos_mode,
-                None,
-                params.icon.as_deref(),
-                params.userdata,
-            )
+            .launch_process(params)
             .map(ProcessHandle::as_packet)
     }
 
@@ -521,7 +500,7 @@ impl DashInterface<AppState> for DashInterfaceLive {
         Ok(())
     }
 
-    #[allow(unreachable_patterns)]
+    #[allow(unreachable_patterns, unused_variables)]
     fn backend_task(&mut self, app: &mut AppState, mode: DashBackendTask) -> anyhow::Result<()> {
         #[cfg(feature = "openvr")]
         if app.feats.xr_backend.is_open_vr() {
@@ -563,6 +542,30 @@ impl DashInterface<AppState> for DashInterfaceLive {
                 data.tasks
                     .enqueue(TaskType::Overlay(OverlayTask::GlobalChange(
                         GlobalChange::Settings,
+                    )));
+            }
+            ConfigChangeKind::KeyboardModel => {
+                data.tasks
+                    .enqueue(TaskType::Overlay(OverlayTask::GlobalChange(
+                        GlobalChange::RecreateKeyboard,
+                    )));
+            }
+            ConfigChangeKind::WatchContents => {
+                data.tasks
+                    .enqueue(TaskType::Overlay(OverlayTask::GlobalChange(
+                        GlobalChange::RecreateWatch,
+                    )));
+            }
+            ConfigChangeKind::KeyboardLayouts => {
+                data.tasks
+                    .enqueue(TaskType::Overlay(OverlayTask::GlobalChange(
+                        GlobalChange::KeyboardLayoutsChanged,
+                    )));
+            }
+            ConfigChangeKind::CustomPanel(name) => {
+                data.tasks
+                    .enqueue(TaskType::Overlay(OverlayTask::GlobalChange(
+                        GlobalChange::CustomPanel(name),
                     )));
             }
             ConfigChangeKind::EnvironmentBlend => {

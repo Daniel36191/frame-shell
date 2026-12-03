@@ -24,18 +24,10 @@ impl MonadoState {
     pub fn update(&mut self) {
         #[cfg(feature = "feat-monado-metrics")]
         if let Some(metrics) = &mut self.metrics {
-            let alive = metrics.update();
+            metrics.update();
 
             if metrics.is_full() {
                 let _ = self.set_metrics_enabled(false); // disable metrics if they aren't used
-            }
-
-            // Monado drops sinks that can't keep up (full socket buffer), so reconnect.
-            if !alive {
-                log::warn!("Monado closed the metrics stream, reconnecting");
-                self.metrics = MonadoMetricsFd::new(&mut self.ipc)
-                    .inspect_err(|e| log::error!("Failed to reconnect Monado metrics: {e:?}"))
-                    .ok();
             }
         }
     }

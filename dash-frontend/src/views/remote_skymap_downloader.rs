@@ -10,7 +10,6 @@ use crate::{
 };
 use anyhow::Context;
 use wgui::{
-	assets::AssetPathRef,
 	color::WguiColorName,
 	components::button::ComponentButton,
 	globals::WguiGlobals,
@@ -54,7 +53,6 @@ pub struct View {
 
 	id_resolution_buttons: WidgetID,
 
-	#[allow(dead_code)]
 	parser_state: ParserState,
 
 	popup_download: PopupHolder<views::download_file::View>,
@@ -132,19 +130,13 @@ impl ViewTrait for View {
 	}
 }
 
-fn doc_params(globals: &WguiGlobals) -> ParseDocumentParams<'_> {
-	ParseDocumentParams {
-		globals: globals.clone(),
-		path: AssetPathRef::BuiltIn("gui/view/remote_skymap_downloader.xml"),
-		extra: Default::default(),
-	}
-}
+const DOC_PARAMS: ParseDocumentParams = ParseDocumentParams::builtin("gui/view/remote_skymap_downloader.xml");
 
 impl View {
 	pub fn new(par: Params) -> anyhow::Result<Self> {
 		let tasks = Tasks::<Task>::new();
 
-		let parser_state = wgui::parser::parse_from_assets(&doc_params(par.globals), par.layout, par.parent_id)?;
+		let parser_state = wgui::parser::parse_from_assets(&DOC_PARAMS, par.layout, par.parent_id)?;
 		let id_resolution_buttons = parser_state.get_widget_id("resolution_buttons")?;
 
 		let str_version = par.globals.i18n().translate("VERSION");
@@ -160,7 +152,7 @@ impl View {
 			.fetch_widget_as::<WidgetLabel>(&par.layout.state, "label_author")?
 			.set_text_simple(
 				&mut par.globals.get(),
-				Translation::from_raw_text_string(format!("by {}", par.entry.author)),
+				Translation::from_raw_text(format!("by {}", par.entry.author)),
 			);
 
 		// Set description label
@@ -168,7 +160,7 @@ impl View {
 			.fetch_widget_as::<WidgetLabel>(&par.layout.state, "label_description")?
 			.set_text_simple(
 				&mut par.globals.get(),
-				Translation::from_raw_text(&par.entry.description),
+				Translation::from_raw_text(par.entry.description.as_str()),
 			);
 
 		// Set version label
@@ -176,7 +168,7 @@ impl View {
 			.fetch_widget_as::<WidgetLabel>(&par.layout.state, "label_version")?
 			.set_text_simple(
 				&mut par.globals.get(),
-				Translation::from_raw_text_string(format!("{}: {}", str_version, par.entry.version)),
+				Translation::from_raw_text(format!("{}: {}", str_version, par.entry.version)),
 			);
 
 		// Set creation date label
@@ -184,7 +176,7 @@ impl View {
 			.fetch_widget_as::<WidgetLabel>(&par.layout.state, "label_creation_date")?
 			.set_text_simple(
 				&mut par.globals.get(),
-				Translation::from_raw_text_string(format!("{}: {}", str_creation_date, par.entry.created_at)),
+				Translation::from_raw_text(format!("{}: {}", str_creation_date, par.entry.created_at)),
 			);
 
 		// Set modification date label
@@ -192,7 +184,7 @@ impl View {
 			.fetch_widget_as::<WidgetLabel>(&par.layout.state, "label_modification_date")?
 			.set_text_simple(
 				&mut par.globals.get(),
-				Translation::from_raw_text_string(format!("{}: {}", str_modification_date, par.entry.created_at)),
+				Translation::from_raw_text(format!("{}: {}", str_modification_date, par.entry.created_at)),
 			);
 
 		tasks.push(Task::Refresh);
@@ -220,7 +212,7 @@ impl View {
 			mount_resolution_button(
 				layout,
 				&mut self.parser_state,
-				&doc_params(&self.globals),
+				&DOC_PARAMS,
 				self.id_resolution_buttons,
 				res,
 				&self.tasks,
@@ -259,7 +251,6 @@ impl View {
 			self.popup_dialog_box.clone(),
 			self.frontend_tasks.clone(),
 			views::dialog_box::Params {
-				globals: self.globals.clone(),
 				message: Translation::from_translation_key("APP_SETTINGS.SKYMAP_ALREADY_DOWNLOADED"),
 				entries: vec![
 					views::dialog_box::ButtonEntry {
@@ -376,7 +367,7 @@ pub fn mount_popup(
 	frontend_tasks
 		.clone()
 		.push(FrontendTask::MountPopupOnce(MountPopupOnceParams::new(
-			Translation::from_raw_text(&entry.name),
+			Translation::from_raw_text(entry.name.as_str()),
 			Box::new(move |data| {
 				let view = View::new(Params {
 					globals: &globals,

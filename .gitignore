@@ -1,8 +1,9 @@
 .~lock.*
+/.direnv
 /target
+/result
 .gdb_history
 .vscode
-.direnv
 .cargo
 scripts/translator/node_modules
 */Cargo.lock

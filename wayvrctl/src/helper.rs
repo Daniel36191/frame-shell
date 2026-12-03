@@ -107,13 +107,12 @@ pub async fn wvr_process_terminate(
 #[allow(clippy::too_many_arguments)]
 pub async fn wvr_process_launch(
     state: &mut WayVRClientState,
-    exec: String,
+    argv: Vec<String>,
     name: String,
     env: Vec<String>,
     resolution: [u32; 2],
     pos_mode: PositionMode,
     icon: Option<String>,
-    args: String,
     userdata: HashMap<String, String>,
 ) {
     handle_result(
@@ -123,9 +122,8 @@ pub async fn wvr_process_launch(
             state.serial_generator.increment_get(),
             packet_client::WvrProcessLaunchParams {
                 env,
-                exec,
+                argv,
                 name,
-                args,
                 resolution,
                 pos_mode,
                 icon,
@@ -191,16 +189,27 @@ pub async fn wlx_handsfree(state: &mut WayVRClientState, params: HandsfreeParams
     )
 }
 
+pub async fn wlx_panel_reload(state: &mut WayVRClientState, overlay: String) {
+    handle_empty_result(
+        WayVRClient::fn_wlx_panel_reload(
+            state.wayvr_client.clone(),
+            packet_client::WlxPanelReloadParams { overlay },
+        )
+        .await
+        .context("failed to reload panel"),
+    )
+}
+
 pub async fn wlx_panel_modify(
     state: &mut WayVRClientState,
     overlay: String,
     element: String,
-    command: packet_client::WlxModifyPanelCommand,
+    command: packet_client::WlxPanelModifyCommand,
 ) {
     handle_empty_result(
-        WayVRClient::fn_wlx_modify_panel(
+        WayVRClient::fn_wlx_panel_modify(
             state.wayvr_client.clone(),
-            packet_client::WlxModifyPanelParams {
+            packet_client::WlxPanelModifyParams {
                 overlay,
                 element,
                 command,
@@ -209,16 +218,6 @@ pub async fn wlx_panel_modify(
         .await
         .context("failed to modify panel"),
     )
-}
-
-pub async fn listen_events(state: &mut WayVRClientState, names: Vec<String>) -> anyhow::Result<()> {
-    let events = WayVRClient::fn_custom_event_subscribe(state.wayvr_client.clone(), names)
-        .await
-        .context("failed to subscribe to events")?;
-    while let Ok(event) = events.recv().await {
-        println!("{} {}", event.name, event.value);
-    }
-    anyhow::bail!("disconnected from WayVR")
 }
 
 pub async fn wlx_input_state(state: &mut WayVRClientState) {

@@ -39,11 +39,9 @@ enum Task {
 }
 
 pub struct View {
-	globals: WguiGlobals,
 	tasks: Tasks<Task>,
 	executor: AsyncExecutor,
 
-	#[allow(dead_code)]
 	parser_state: ParserState,
 
 	id_label_status: WidgetID,
@@ -56,13 +54,7 @@ pub struct View {
 	task_downloader: Option<smol::Task<Option<()>>>,
 }
 
-fn doc_params(globals: &WguiGlobals) -> ParseDocumentParams<'_> {
-	ParseDocumentParams {
-		globals: globals.clone(),
-		path: AssetPathRef::BuiltIn("gui/view/download_file.xml"),
-		extra: Default::default(),
-	}
-}
+const DOC_PARAMS: ParseDocumentParams = ParseDocumentParams::builtin("gui/view/download_file.xml");
 
 impl ViewTrait for View {
 	fn update(&mut self, par: &mut ViewUpdateParams) -> anyhow::Result<()> {
@@ -84,7 +76,7 @@ impl ViewTrait for View {
 						widgets
 							.fetch(self.id_label_status)?
 							.cast::<WidgetLabel>()?
-							.set_text(&mut par.layout.common(), Translation::from_raw_text_string(text));
+							.set_text(&mut par.layout.common(), Translation::from_raw_text(text));
 					}
 					Task::ShowIconSuccess => {
 						par.layout.remove_children(self.id_loading_parent);
@@ -99,7 +91,7 @@ impl ViewTrait for View {
 						self
 							.parser_state
 							.realize_template(
-								&doc_params(&self.globals),
+								&DOC_PARAMS,
 								"btn_close",
 								par.layout,
 								self.id_content,
@@ -153,7 +145,7 @@ impl View {
 	) -> anyhow::Result<Self> {
 		let tasks = Tasks::<Task>::new();
 
-		let parser_state = wgui::parser::parse_from_assets(&doc_params(&par.globals), layout, id_parent)?;
+		let parser_state = wgui::parser::parse_from_assets(&DOC_PARAMS, layout, id_parent)?;
 		let id_label_status = parser_state.get_widget_id("label_status")?;
 		let id_content = parser_state.get_widget_id("content")?;
 		let id_loading_parent = parser_state.get_widget_id("loading_parent")?;
@@ -170,7 +162,7 @@ impl View {
 			let label_target_path = parser_state.fetch_widget(&layout.state, "label_target_path")?.widget;
 			label_target_path.cast::<WidgetLabel>()?.set_text(
 				&mut layout.common(),
-				Translation::from_raw_text_string(format!("{}: {}", str_target_path, par.target_path.display())),
+				Translation::from_raw_text(format!("{}: {}", str_target_path, par.target_path.display())),
 			);
 		}
 
@@ -178,7 +170,6 @@ impl View {
 
 		Ok(Self {
 			tasks,
-			globals: par.globals.clone(),
 			executor: par.executor.clone(),
 			parser_state,
 			id_label_status,

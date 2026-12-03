@@ -4,10 +4,10 @@ pub mod dashboard;
 pub mod drag_item;
 pub mod edit;
 pub mod keyboard;
+pub mod osd;
 pub mod passthrough;
 pub mod screen;
 pub mod toast;
 pub mod watch;
 pub mod wayvr;
-#[cfg(feature = "whisper")]
 pub mod whisper;

@@ -3,7 +3,7 @@ use glam::Affine3A;
 use idmap::IdMap;
 use serde::{Deserialize, Serialize};
 use smallvec::{SmallVec, smallvec};
-use std::collections::HashMap;
+#[cfg(feature = "pipewire")]
 use std::path::PathBuf;
 use std::rc::Rc;
 use std::sync::Arc;
@@ -12,6 +12,7 @@ use wgui::theme::WguiTheme;
 use wgui::{gfx::WGfx, globals::WguiGlobals, renderer::context::SharedContext as WSharedContext};
 #[cfg(feature = "pipewire")]
 use wlx_capture::pipewire::ScreenCastManager;
+#[cfg(feature = "pipewire")]
 use wlx_common::config::PwTokenMap;
 use wlx_common::{
     audio,
@@ -26,24 +27,28 @@ use crate::backend;
 use crate::backend::wayvr::WvrServerState;
 use wlx_common::dash_interface::InterfaceFeats;
 
-use crate::subsystem::notifications::NotificationManager;
+use crate::subsystem::notifications::{NotificationEvent, NotificationManager};
 #[cfg(feature = "osc")]
 use crate::subsystem::osc::OscSender;
 
-#[cfg(feature = "whisper")]
-use crate::subsystem::whisper_stt::WhisperStt;
+use crate::overlays::osd::OsdState;
+use crate::subsystem::stt::SttSession;
 use crate::{
     backend::{input::InputState, task::TaskContainer},
     graphics::WGfxExtras,
     ipc::{event_queue::SyncEventQueue, ipc_server, signal::WayVRSignal},
-    overlays::toast::{ToastQueue, toast_tick},
-    subsystem::{dbus::DbusConnector, input::HidWrapper},
+    overlays::toast::{ToastQueue, toast_close, toast_tick},
+    subsystem::{
+        dbus::{DbusConnector, session::XdgDesktopSession},
+        input::HidWrapper,
+    },
 };
 
 pub struct AppState {
     pub session: AppSession,
     pub tasks: TaskContainer,
     pub toast_queue: ToastQueue,
+    pub osd: OsdState,
 
     pub gfx: Arc<WGfx>,
     pub gfx_extras: WGfxExtras,
@@ -78,9 +83,9 @@ pub struct AppState {
     pub osc_sender: Option<OscSender>,
 
     pub wvr_server: Option<WvrServerState>,
+    pub _desktop_session: Option<XdgDesktopSession>,
 
-    #[cfg(feature = "whisper")]
-    pub whisper_sst: Option<WhisperStt>,
+    pub stt: Option<SttSession>,
 
     #[cfg(feature = "openxr")]
     pub monado_state: Option<backend::openxr::monado_state::MonadoState>,
@@ -105,22 +110,44 @@ impl AppState {
         let session = AppSession::load(params.config);
         let wvr_signals = SyncEventQueue::new();
 
-        let wvr_server = {
-            let mut maybe_wvr = WvrServerState::new(gfx.clone(), &gfx_extras)
-                .log_err("Could not initialize WayVR Server")
-                .ok();
+        let mut wvr_server = {
+            let mut maybe_wvr =
+                WvrServerState::new(&gfx_extras, &session.config, params.capture_input)
+                    .log_err("Could not initialize WayVR Server")
+                    .ok();
             if let Some(wvr) = maybe_wvr.as_mut() {
                 wvr.config_changed(&session.config);
             }
             maybe_wvr
         };
 
+        let dbus_session = if params.session
+            && let Some(wvr) = &wvr_server
+        {
+            let wayland_display = wvr.manager.wayland_env.wayland_display_num_string();
+            let display = wvr.manager.wayland_env.display_num_string();
+            XdgDesktopSession::new(&wayland_display, &display)
+                .log_err("Could not initialize WayVR D-Bus session")
+                .ok()
+                .flatten()
+        } else {
+            None
+        };
+
+        let dbus = dbus_session
+            .as_ref()
+            .map_or_default(|session| DbusConnector::new(session.bus_address().clone()));
+
+        if let (Some(wvr), Some(dbus_session)) = (&mut wvr_server, &dbus_session) {
+            wvr.dbus_address = Some(dbus_session.bus_address().clone());
+        }
+
         let (hid_provider, mut hid_error) = HidWrapper::new(session.config.input_emulation_method);
 
         #[cfg(feature = "osc")]
         let osc_sender = crate::subsystem::osc::OscSender::new(session.config.osc_out_port).ok();
 
-        let wgui_shared = WSharedContext::new(gfx.clone())?;
+        let wgui_shared = WSharedContext::new(gfx_extras.gfx_pool.clone())?;
 
         let mut audio: Box<dyn audio::AudioProvider> = if params.no_audio {
             Box::new(audio::DummyAudioProvider::new())
@@ -176,11 +203,9 @@ impl AppState {
             gradient_intensity: session.config.ui_gradient_intensity,
         };
 
-        let dbus = DbusConnector::default();
-
         let ipc_server = ipc_server::WayVRServer::new()?;
 
-        let mut desktop_finder = DesktopFinder::new();
+        let mut desktop_finder = DesktopFinder::new(params.wgui_globals.i18n().get_locale());
         desktop_finder.refresh();
 
         #[cfg(feature = "pipewire")]
@@ -193,14 +218,12 @@ impl AppState {
 
         let executor = wlx_common::async_executor::create_local();
 
-        #[cfg(feature = "whisper")]
-        {
-            feats.whisper = true;
-        }
+        feats.whisper = cfg!(feature = "whisper");
 
         let mut app_state = Self {
             tasks,
             toast_queue: ToastQueue::default(),
+            osd: Default::default(),
             gfx,
             gfx_extras,
             hid_provider,
@@ -224,8 +247,8 @@ impl AppState {
             osc_sender,
 
             wvr_server,
-            #[cfg(feature = "whisper")]
-            whisper_sst: None,
+            _desktop_session: dbus_session,
+            stt: None,
 
             #[cfg(feature = "openxr")]
             monado_state: None,
@@ -271,22 +294,22 @@ impl AppState {
         while self.executor.try_tick() {}
         self.dbus.tick();
 
-        toast_tick(self, self.delta_time);
-
-        for toast in self.notifications.drain_pending(&self.session) {
-            toast.submit(self);
+        for event in self.notifications.drain_pending(&self.session) {
+            match event {
+                NotificationEvent::Show(toast) => {
+                    toast.submit(self);
+                }
+                NotificationEvent::Close(id) => toast_close(self, id),
+            }
         }
 
-        #[cfg(feature = "whisper")]
-        {
-            if self
-                .whisper_sst
-                .as_ref()
-                .is_some_and(WhisperStt::should_unload)
-            {
-                log::info!("Unloading Whisper model due to timeout");
-                self.whisper_sst = None;
-            }
+        if let Some(id) = toast_tick(self, self.delta_time) {
+            self.notifications.notification_closed(id, 1);
+        }
+
+        if self.stt.as_ref().is_some_and(SttSession::should_unload) {
+            log::info!("Unloading STT engine due to timeout");
+            self.stt = None;
         }
     }
 }
@@ -294,8 +317,6 @@ impl AppState {
 pub struct AppSession {
     pub config: GeneralConfig,
     pub config_dirty: bool,
-    pub pinned_stop_clicks: HashMap<String, u8>,
-    pub pinned_runtime_signature: u64,
 
     #[cfg(feature = "pipewire")]
     pub pw_tokens: PwTokenMap,
@@ -330,8 +351,6 @@ impl AppSession {
             config_dirty: false,
             #[cfg(feature = "pipewire")]
             pw_tokens,
-            pinned_stop_clicks: HashMap::new(),
-            pinned_runtime_signature: 0,
         }
     }
 }

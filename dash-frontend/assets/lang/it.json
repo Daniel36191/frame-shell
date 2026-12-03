@@ -139,8 +139,6 @@
 		"HANDSFREE_POINTER_HELP": "Input da usare quando i controller \ndi movimento non sono disponibili.\nPizzico sinistro per afferrare, destro per cliccare.",
 		"HANDSFREE_ALT_TAB": "Mirino commutatore app",
 		"HANDSFREE_ALT_TAB_HELP": "Tieni premuto Super+X, punta alla finestra desiderata e rilascia per cambiare focus.",
-		"HIDE_GRAB_HELP": "Nascondi guida alla presa",
-		"HIDE_USERNAME": "Nascondi nome utente",
 		"INPUT_EMULATION_METHOD": "Metodo di emulazione input",
 		"INPUT_EMULATION_METHOD_HELP": "Prova a cambiarlo se l'input del mouse o\ndella tastiera non viene registrato.",
 		"INPUT_CAPTURE_METHOD": "Metodo di acquisizione input",
@@ -156,7 +154,6 @@
 		"LEFT_HANDED_MOUSE": "Mouse per mancini",
 		"LEFT_HANDED_MOUSE_HELP": "Usalo se i tasti del mouse sono invertiti",
 		"LONG_PRESS_DURATION": "Durata pressione lunga",
-		"LOOK_AND_FEEL": "Aspetto e stile",
 		"MISC": "Varie",
 		"NOTIFICATIONS_ENABLED": "Attiva notifiche",
 		"NOTIFICATIONS_SOUND_ENABLED": "Suoni di notifica",
@@ -184,7 +181,10 @@
 			"UINPUT_HELP": "Utilizza il modulo uinput per emulare un dispositivo.\nFunziona bene sulla maggior parte dei desktop.",
 			"EVDEV_HELP": "Cattura i dispositivi di input per l'uso esclusivo.\nL'utente deve appartenere al gruppo 'input'.",
 			"WL_VIRTUAL": "Input virtuale Wayland",
-			"WL_VIRTUAL_HELP": "Invia eventi al compositor Wayland usando\nzwlr_virtual_pointer e zwp_virtual_keyboard.\nFunziona in modo affidabile solo su alcuni desktop.\nNON funziona su KDE, GNOME o COSMIC."
+			"WL_VIRTUAL_HELP": "Invia eventi al compositor Wayland usando\nzwlr_virtual_pointer e zwp_virtual_keyboard.\nFunziona in modo affidabile solo su alcuni desktop.\nNON funziona su KDE, GNOME o COSMIC.",
+			"CUSTOM": "Personalizzato",
+			"STT_WHISPER": "Whisper (locale)",
+			"STT_WEB_API": "API Web (impostata nel file di configurazione)"
 		},
 		"POINTER_ACCELERATION": "Accelerazione mouse",
 		"POINTER_ACCELERATION_HELP": "On: Accelerazione mouse adattiva\nOff: Velocità costante",
@@ -265,7 +265,23 @@
 		"RESTART_WAYVR": "Riavvia WayVR",
 		"CLOSE_WAYVR": "Chiudi WayVR",
 		"SPEECH_TO_TEXT": "Speech-to-text",
-		"WHISPER_GPU_SELECT": "Seleziona GPU"
+		"WHISPER_GPU_SELECT": "Seleziona GPU",
+		"SHOW_USERNAME": "Mostra nome utente",
+		"SOUND": "Audio",
+		"APPEARANCE": "Aspetto",
+		"OVERLAYS": "Overlay",
+		"SHOW_GRAB_HELP": "Mostra aiuto presa",
+		"WATCH": "Watch",
+		"VARIOUS": "Varie",
+		"KEYBOARD_MODEL": "Modello tastiera",
+		"KEYBOARD_LAYOUT": "Layout tastiera",
+		"ACTIVE_LIST": "Attivi",
+		"AVAILABLE_LIST": "Disponibili",
+		"CUSTOM_OVERLAYS": "Overlay personalizzati",
+		"SELECT_TIMEZONE": "Seleziona fuso orario",
+		"OPEN_CUSTOMIZATION_GUIDE": "Apri guida alla personalizzazione nel browser",
+		"STT_PROVIDER": "Provider speech-to-text",
+		"STT_PROVIDER_HELP": "Scegli come trascrivere il parlato"
 	},
 	"APPLICATION_LAUNCHER": "Avvio applicazioni",
 	"APPLICATION_STARTED": "Applicazione avviata",
@@ -308,8 +324,6 @@
 		"DOUBLE_PRESS_TO_TOGGLE": "Premi due volte B (su Index) o Y (su Meta) per mostrare, ricentrare o nascondere il tuo Set. Prova ora.",
 		"FEATURES_DOCUMENTATION": "Ci sono molte altre funzioni che vale la pena personalizzare. Per maggiori informazioni, consulta la documentazione su",
 		"FINISH_TUTORIAL": "Completa tutorial",
-		"GRAB_BOTH_HANDS": "Afferra con entrambe le mani se vuoi spostare un overlay specifico del tuo set.",
-		"GRAB_ONE_HAND": "Afferra con una mano per spostare il set.",
 		"GREETING": "Ciao!",
 		"GUIDE_INTRO": "Ti guidiamo attraverso i primi passi.",
 		"LASER_COLORS": "Colori del laser",
@@ -324,7 +338,11 @@
 		"RIGHT_CLICK_MODE_ORANGE_LASER": "Modalità tasto destro: Laser arancione",
 		"THANKS_FOR_INSTALLING": "Grazie per aver installato WayVR!",
 		"WATCH": "Orologio",
-		"WORKING_SET": "Set attivo"
+		"WORKING_SET": "Set attivo",
+		"SHOWHIDE_TOGGLE_HELP": "Per mostrare, nascondere o ricentrare il tuo workspace virtuale:\nFrame: View+LB,\nIndex: Premi due volte B,\nMeta: Premi due volte Y.\nProvaci ora.",
+		"GRAB_KBD": "Afferra la tastiera per spostare il tuo Set.",
+		"GRAB_OVERLAY": "Afferra qualsiasi altra cosa per spostarla indipendentemente.",
+		"SHOW_HIDE_RECENTER": "Mostra/Nascondi/Ricentra"
 	},
 	"DOWNLOAD_AGAIN": "Scarica di nuovo",
 	"DOWNLOADING_FILE": "Download file in corso...",
@@ -380,5 +398,6 @@
 		"SUSPEND_ARE_YOU_SURE": "Sei sicuro di voler mettere il computer in sospensione?"
 	},
 	"YES": "Sì",
-	"NO": "No"
+	"NO": "No",
+	"RESET_SPACE_DRAG": "Reset trascinamento playspace"
 }

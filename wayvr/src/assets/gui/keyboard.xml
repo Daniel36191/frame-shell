@@ -99,13 +99,6 @@
 
   <macro name="bg_rect" width="100%" color="background_contrast" round="10" border="2" border_color="primary" />
 
-  <blueprint name="menu_shutdown">
-    <context_menu>
-      <cell text="Shutdown" _press="::Shutdown" />
-      <cell text="Shutdown and Disconnect" _press="::ShutdownDisconnect" />
-    </context_menu>
-  </blueprint>
-
   <blueprint name="menu_app">
     <context_menu >
       <!-- title text="${name}" /-->
@@ -118,21 +111,8 @@
 
   <!-- An app with a single icon. -->
   <template name="App">
-    <Button macro="button_style" id="overlay_${idx}" tooltip_str="${name}" _context_name="${name}" _press_left="::ContextMenuOpen menu_app" _press_right="::OverlayToggle ${name}">  
-      <sprite width="38" height="38" src="${icon_builtin}" src_ext="${icon}" parent_color="ignore" />
-    </Button>
-  </template>
-
-  <blueprint name="menu_pinned_app">
-    <context_menu>
-      <cell translation="APP_LAUNCHER.LAUNCH" _press="::WvrPinnedLaunch ${idx}" />
-      <cell text="Unpin" _press="::WvrPinnedRemove ${idx}" _press2="::ContextMenuClose" />
-    </context_menu>
-  </blueprint>
-
-  <template name="PinnedApp">
-    <Button macro="button_style" id="pinned_${idx}" tooltip_str="${name}" _context_idx="${idx}" _press_left="::WvrPinnedLaunch ${idx}" _press_right="::ContextMenuOpen menu_pinned_app">
-      <sprite width="38" height="38" src="${icon_builtin}" src_ext="${icon}" parent_color="ignore" />
+    <Button macro="button_style" id="overlay_${idx}" tooltip_str="${title}" _context_name="${name}" _press_left="::ContextMenuOpen menu_app" _press_right="::OverlayToggle ${name}">
+      <sprite width="38" height="38" src_ext="${icon}" parent_color="ignore" />
     </Button>
   </template>
 
@@ -140,22 +120,17 @@
     <context_menu >
       <!-- title text="${name}" /-->
       <cell translation="BAR.TOGGLE_VISIBILITY" _press="::OverlayToggle ${name}" />
-      <cell translation="BAR.KEEP_VISIBLE_WHEN_HIDDEN" _press="::OverlayToggleKeepVisibleWhenHidden ${name}" />
       <cell translation="BAR.RESET_POSITION" _press="::OverlayReset ${name}" />
     </context_menu>
   </blueprint>
 
   <!-- A screen with a shortened connector name, e.g. "H1" for HDMI-A-1 or "D2" for DP-2 -->
   <template name="Screen">
-    <Button macro="button_style" id="overlay_${idx}" tooltip_str="${name}" _context_name="${name}" _press_left="::OverlayToggle ${name}" _release_right="::ContextMenuOpen menu_screen">
+    <Button macro="button_style" id="overlay_${idx}" tooltip_str="${title}" _context_name="${name}" _press_left="::ContextMenuOpen menu_screen" _press_right="::OverlayToggle ${name}">
       <sprite width="38" height="38" src_builtin="@/edit/screen.svg" />
       <div position="absolute" margin_top="-7" margin_left="-1">
         <label text="${display}" size="~text_size" weight="bold" parent_color="background" />
       </div>
-      <rectangle display="${keep_visible_display}" new_pass="1" position="absolute" width="20" height="20" margin_top="-26" margin_left="26"
-        align_items="center" justify_content="center" round="50%" color="primary" border="2" border_color="background">
-        <sprite width="12" height="12" color="background" parent_color="ignore" src_builtin="@/edit/pin.svg" />
-      </rectangle>
     </Button>
   </template>
 
@@ -169,7 +144,7 @@
   </blueprint>
 
   <template name="Panel">
-    <Button macro="button_style" id="overlay_${idx}" tooltip_str="${name}" _context_name="${name}" _press_left="::ContextMenuOpen menu_panel" _press_right="::OverlayToggle ${name}">
+    <Button macro="button_style" id="overlay_${idx}" tooltip_str="${title}" _context_name="${name}" _press_left="::ContextMenuOpen menu_panel" _press_right="::OverlayToggle ${name}">
       <sprite width="38" height="38" src="${icon}" />
     </Button>
   </template>
@@ -184,7 +159,7 @@
   </blueprint>
 
   <template name="Mirror">
-    <Button macro="button_style" id="overlay_${idx}" tooltip_str="${name}" _context_name="${name}" _press_left="::ContextMenuOpen menu_mirror" _press_right="::OverlayToggle ${name}">
+    <Button macro="button_style" id="overlay_${idx}" tooltip_str="${title}" _context_name="${name}" _press_left="::ContextMenuOpen menu_mirror" _press_right="::OverlayToggle ${name}">
       <sprite width="38" height="38" src_builtin="@/edit/mirror.svg" />
       <div position="absolute" margin_top="5" margin_left="13">
         <label text="${display}" size="20" weight="bold" parent_color="background" />
@@ -194,7 +169,7 @@
 
   <!-- mirror with a different icon -->
   <template name="Passthru">
-    <Button macro="button_style" id="overlay_${idx}" tooltip_str="${name}" _context_name="${name}" _press_left="::ContextMenuOpen menu_mirror" _press_right="::OverlayToggle ${name}">
+    <Button macro="button_style" id="overlay_${idx}" tooltip_str="${title}" _context_name="${name}" _press_left="::ContextMenuOpen menu_mirror" _press_right="::OverlayToggle ${name}">
       <sprite width="38" height="38" src_builtin="@/icons/landscape.svg" />
       <div position="absolute" margin_top="5" margin_left="13">
         <label text="${display}" size="20" weight="bold" parent_color="background" />
@@ -244,9 +219,6 @@
     <div flex_direction="column" interactable="0">
       <rectangle macro="bg_rect" padding="10" align_items="center" justify_content="space_between">
         <div gap="10">
-          <Button macro="button_style" id="btn_power" _press="::ContextMenuOpen menu_shutdown">
-            <sprite width="38" height="38" color="on_background" src="@/dashboard/power.svg" />
-          </Button>
           <Button macro="button_style" id="btn_dashboard" _press="::DashToggle">
             <sprite width="38" height="38" src="@/watch/wayvr_dashboard_mono.svg"  />
           </Button>

@@ -35,8 +35,6 @@ const PATH_HAPTICS: [&str; 2] = [
 
 const PATH_ALT_CLICK: &str = "/actions/default/in/AltClick";
 const PATH_EYE_TRACKING: &str = "/actions/default/in/EyeTracking";
-const PATH_CLICK_MIDDLE: &str = "/actions/default/in/ClickMiddle";
-const PATH_CLICK_RIGHT: &str = "/actions/default/in/ClickRight";
 const PATH_CLICK_MODIFIER_MIDDLE: &str = "/actions/default/in/ClickModifierMiddle";
 const PATH_CLICK_MODIFIER_RIGHT: &str = "/actions/default/in/ClickModifierRight";
 const PATH_CLICK: &str = "/actions/default/in/Click";
@@ -57,8 +55,6 @@ pub(super) struct OpenVrInputSource {
     set_hnd: ActionSetHandle,
     eye_tracking_hnd: ActionHandle,
     click_hnd: ActionHandle,
-    click_middle_hnd: ActionHandle,
-    click_right_hnd: ActionHandle,
     grab_hnd: ActionHandle,
     scroll_hnd: ActionHandle,
     alt_click_hnd: ActionHandle,
@@ -87,8 +83,6 @@ impl OpenVrInputSource {
 
         let eye_tracking_hnd = input.get_action_handle(PATH_EYE_TRACKING)?;
         let click_hnd = input.get_action_handle(PATH_CLICK)?;
-        let click_middle_hnd = input.get_action_handle(PATH_CLICK_MIDDLE)?;
-        let click_right_hnd = input.get_action_handle(PATH_CLICK_RIGHT)?;
         let grab_hnd = input.get_action_handle(PATH_GRAB)?;
         let scroll_hnd = input.get_action_handle(PATH_SCROLL)?;
         let alt_click_hnd = input.get_action_handle(PATH_ALT_CLICK)?;
@@ -130,8 +124,6 @@ impl OpenVrInputSource {
             set_hnd,
             eye_tracking_hnd,
             click_hnd,
-            click_middle_hnd,
-            click_right_hnd,
             grab_hnd,
             scroll_hnd,
             alt_click_hnd,
@@ -170,18 +162,10 @@ impl OpenVrInputSource {
         system: &mut SystemManager,
         app: &mut AppState,
     ) {
-        // Action-set priority is all-or-nothing per hand, so a trigger-only
-        // block (the watch) still takes over that hand's whole set here.
-        let should_block_input_left = app.input_state.pointers[0]
-            .interaction
-            .block_input
-            .blocks_anything()
+        let should_block_input_left = app.input_state.pointers[0].interaction.should_block_input
             && app.session.config.block_game_input;
 
-        let should_block_input_right = app.input_state.pointers[1]
-            .interaction
-            .block_input
-            .blocks_anything()
+        let should_block_input_right = app.input_state.pointers[1].interaction.should_block_input
             && app.session.config.block_game_input;
 
         let aas_left = ActiveActionSet(ovr_overlay::sys::VRActiveActionSet_t {
@@ -237,7 +221,12 @@ impl OpenVrInputSource {
         let picking_focus = app.input_state.picking_focus;
         let mut any_tracked = false;
 
+        let delta_time = app.delta_time;
+        let pointer_lerp_factor = app.session.config.pointer_lerp_factor;
+
         if picking_focus.is_none() {
+            let should_disable_lerp = app.input_state.should_disable_lerp();
+
             for i in 0..2 {
                 let hand = &mut self.hands[i];
                 let app_hand = &mut app.input_state.pointers[i];
@@ -263,20 +252,15 @@ impl OpenVrInputSource {
                         INPUT_ANY,
                     )
                     .map(|pose| {
-                        app_hand.pose = pose.0.pose.mDeviceToAbsoluteTracking.to_affine();
+                        let new_pose = pose.0.pose.mDeviceToAbsoluteTracking.to_affine();
+                        let lerp_factor = (!should_disable_lerp)
+                            .then(|| (delta_time * 100.0 * pointer_lerp_factor).clamp(0.1, 1.0));
+                        Self::pointer_load_pose(app_hand, new_pose, lerp_factor);
                         hand.has_pose = true;
                     });
 
                 app_hand.now.click = input
                     .get_digital_action_data(self.click_hnd, hand.input_hnd)
-                    .is_ok_and(|x| x.0.bState);
-
-                app_hand.now.click_middle = input
-                    .get_digital_action_data(self.click_middle_hnd, hand.input_hnd)
-                    .is_ok_and(|x| x.0.bState);
-
-                app_hand.now.click_right = input
-                    .get_digital_action_data(self.click_right_hnd, hand.input_hnd)
                     .is_ok_and(|x| x.0.bState);
 
                 app_hand.now.grab = input
@@ -346,8 +330,6 @@ impl OpenVrInputSource {
                 app.session.config.handsfree_alt_tab.into()
             };
             let handsfree_state = app.input_state.handsfree_state;
-            let delta_time = app.delta_time;
-            let pointer_lerp_factor = app.session.config.pointer_lerp_factor;
 
             Self::update_handsfree(
                 &mut app.input_state.pointers[0],
@@ -362,6 +344,22 @@ impl OpenVrInputSource {
         }
     }
 
+    fn pointer_load_pose(pointer: &mut Pointer, new_pose: Affine3A, lerp_factor: Option<f32>) {
+        if let Some(lerp_factor) = lerp_factor {
+            let cur_quat = Quat::from_affine3(&pointer.pose);
+            let cur_pos = Vec3::from(pointer.pose.translation);
+            let new_quat = Quat::from_affine3(&new_pose);
+            let new_pos = Vec3::from(new_pose.translation);
+            pointer.pose = Affine3A::from_rotation_translation(
+                cur_quat.lerp(new_quat, lerp_factor),
+                cur_pos.lerp(new_pos, lerp_factor),
+            );
+        } else {
+            pointer.pose = new_pose; // no lerp
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
     fn update_handsfree(
         pointer: &mut Pointer,
         mode: HandsfreePointer,
@@ -387,17 +385,10 @@ impl OpenVrInputSource {
             }
         };
 
-        let cur_quat = Quat::from_affine3(&pointer.pose);
-        let cur_pos = Vec3::from(pointer.pose.translation);
-        let new_quat = Quat::from_affine3(&raw_pose);
-        let new_pos = Vec3::from(raw_pose.translation);
         let lerp_factor = (delta_time * 100.0 * pointer_lerp_factor * lerp_scale).clamp(0.1, 1.0);
 
         pointer.raw_pose = raw_pose;
-        pointer.pose = Affine3A::from_rotation_translation(
-            cur_quat.lerp(new_quat, lerp_factor),
-            cur_pos.lerp(new_pos, lerp_factor),
-        );
+        Self::pointer_load_pose(pointer, raw_pose, Some(lerp_factor));
         pointer.tracked = tracked;
         pointer.handsfree = tracked;
         pointer.now = handsfree_pointer_state(handsfree_state);

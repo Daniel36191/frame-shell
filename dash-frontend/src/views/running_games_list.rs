@@ -1,8 +1,6 @@
 use wgui::{
-	assets::AssetPathRef,
 	components::button::ComponentButton,
 	event::StyleSetRequest,
-	globals::WguiGlobals,
 	i18n::Translation,
 	layout::{Layout, LayoutTask, WidgetID},
 	parser::{Fetchable, ParseDocumentParams, ParserState},
@@ -23,7 +21,6 @@ enum Task {
 }
 
 pub struct Params<'a> {
-	pub globals: WguiGlobals,
 	pub layout: &'a mut Layout,
 	pub parent_id: WidgetID,
 	pub steam_utils: &'a mut SteamUtils,
@@ -31,7 +28,6 @@ pub struct Params<'a> {
 }
 
 pub struct View {
-	#[allow(dead_code)]
 	state: ParserState,
 	tasks: Tasks<Task>,
 	last_update_ms: u32,
@@ -41,17 +37,11 @@ pub struct View {
 	parent_id: WidgetID,
 }
 
-fn doc_params(globals: WguiGlobals) -> ParseDocumentParams<'static> {
-	ParseDocumentParams {
-		globals,
-		path: AssetPathRef::BuiltIn("gui/view/running_games_list.xml"),
-		extra: Default::default(),
-	}
-}
+const DOC_PARAMS: ParseDocumentParams = ParseDocumentParams::builtin("gui/view/running_games_list.xml");
 
 impl View {
 	pub fn new(params: Params) -> anyhow::Result<Self> {
-		let state = wgui::parser::parse_from_assets(&doc_params(params.globals.clone()), params.layout, params.parent_id)?;
+		let state = wgui::parser::parse_from_assets(&DOC_PARAMS, params.layout, params.parent_id)?;
 		let btn_refresh = state.fetch_component_as::<ComponentButton>("btn_refresh")?;
 		let id_list_parent = state.get_widget_id("list_parent")?;
 
@@ -104,7 +94,7 @@ impl View {
 		format!("Unknown AppID {}", app_id)
 	}
 
-	fn fill_list(&mut self, layout: &mut Layout, games: Vec<wlx_common::steam::RunningGame>) -> anyhow::Result<()> {
+	fn fill_list(&mut self, layout: &mut Layout, games: Vec<steam_utils::RunningGame>) -> anyhow::Result<()> {
 		if games.is_empty() {
 			// hide self
 			layout.tasks.push(LayoutTask::SetWidgetVisible(self.parent_id, false));
@@ -120,7 +110,7 @@ impl View {
 			let game_name = View::extract_name_from_appid(&game.app_id, &self.installed_games);
 
 			let t = self.state.realize_template(
-				&doc_params(layout.state.globals.clone()),
+				&DOC_PARAMS,
 				"RunningGameCell",
 				layout,
 				self.id_list_parent,
@@ -139,10 +129,7 @@ impl View {
 				Task::StopGame(game.app_id, true),
 			);
 
-			label_name.set_text_simple(
-				&mut layout.state.globals.get(),
-				Translation::from_raw_text_string(game_name),
-			);
+			label_name.set_text_simple(&mut layout.state.globals.get(), Translation::from_raw_text(game_name));
 		}
 
 		Ok(())
@@ -153,7 +140,7 @@ impl View {
 
 		layout.remove_children(self.id_list_parent);
 
-		match wlx_common::steam::list_running_games() {
+		match steam_utils::list_running_games() {
 			Ok(games) => self.fill_list(layout, games)?,
 			Err(e) => {
 				log::error!("failed to list games: {}", e);
@@ -164,10 +151,10 @@ impl View {
 	}
 
 	fn stop_game(&mut self, app_id: AppID, kill: bool) {
-		if let Err(e) = steam_utils::stop(&app_id, kill) {
+		if let Err(e) = steam_utils::stop(app_id, kill) {
 			self
 				.frontend_tasks
-				.push(FrontendTask::PushToast(Translation::from_raw_text_string(format!(
+				.push(FrontendTask::PushToast(Translation::from_raw_text(format!(
 					"Error: {}",
 					e
 				))));

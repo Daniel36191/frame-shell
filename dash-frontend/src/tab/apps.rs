@@ -1,6 +1,5 @@
 use std::{cell::RefCell, collections::VecDeque, marker::PhantomData, rc::Rc};
 use wgui::{
-	assets::AssetPathRef,
 	components::button::{ButtonClickCallback, ComponentButton},
 	globals::WguiGlobals,
 	i18n::Translation,
@@ -12,13 +11,12 @@ use wlx_common::{config::PinnedApp, desktop_finder::DesktopEntry};
 
 use crate::{
 	frontend::{Frontend, FrontendTasks},
-	tab::{Tab, TabType},
+	tab::Tab,
 	util::{popup_manager::PopupHolder, wgui_simple},
 	views::{self},
 };
 
 struct State {
-	#[allow(dead_code)]
 	parser_state: ParserState,
 	view_launcher: PopupHolder<views::app_launcher::View>,
 }
@@ -39,10 +37,6 @@ pub struct TabApps<T> {
 }
 
 impl<T> Tab<T> for TabApps<T> {
-	fn get_type(&self) -> TabType {
-		TabType::Apps
-	}
-
 	fn update(&mut self, frontend: &mut Frontend<T>, _time_ms: u32, data: &mut T) -> anyhow::Result<()> {
 		let mut state = self.state.borrow_mut();
 
@@ -61,7 +55,7 @@ impl<T> Tab<T> for TabApps<T> {
 	}
 }
 
-fn find_entry_from_app_name<'a>(app_id: &str, entries: &'a [DesktopEntry]) -> Option<&'a DesktopEntry> {
+fn find_entry_from_app_name<'a>(app_id: &str, entries: &'a [Rc<DesktopEntry>]) -> Option<&'a Rc<DesktopEntry>> {
 	entries.iter().find(|&entry| *entry.app_id == *app_id)
 }
 
@@ -72,7 +66,7 @@ impl<T> TabApps<T> {
 
 		let mut stale_entries = Vec::<Rc<str>>::new();
 
-		let mut pinned_desktop_entries = Vec::<(PinnedApp, &DesktopEntry)>::new();
+		let mut pinned_desktop_entries = Vec::<(PinnedApp, Rc<DesktopEntry>)>::new();
 
 		// collect pinned desktop entries
 		{
@@ -83,7 +77,7 @@ impl<T> TabApps<T> {
 					continue;
 				};
 
-				pinned_desktop_entries.push((pinned_app.clone(), desktop_entry));
+				pinned_desktop_entries.push((pinned_app.clone(), desktop_entry.clone()));
 			}
 			// cleanup:
 			// remove non-existent app ids from pinned apps
@@ -117,9 +111,9 @@ impl<T> TabApps<T> {
 			let button = mount_entry(
 				frontend,
 				&mut state.parser_state,
-				&doc_params(frontend.globals.clone()),
+				&DOC_PARAMS,
 				self.pinned_apps_parent,
-				desktop_entry,
+				desktop_entry.as_ref(),
 				Some(tooltip_string),
 			)?;
 
@@ -139,8 +133,8 @@ impl<T> TabApps<T> {
 
 struct AppList {
 	//data: Vec<ParserData>,
-	all_entries: Vec<DesktopEntry>,
-	entries_to_mount: VecDeque<DesktopEntry>,
+	all_entries: Vec<Rc<DesktopEntry>>,
+	entries_to_mount: VecDeque<Rc<DesktopEntry>>,
 	list_parent: WidgetPair,
 	prev_category_name: String,
 }
@@ -150,7 +144,7 @@ fn on_app_click(
 	frontend_tasks: FrontendTasks,
 	tasks: Tasks<Task>,
 	globals: WguiGlobals,
-	entry: DesktopEntry,
+	entry: Rc<DesktopEntry>,
 	state: Rc<RefCell<State>>,
 	pinned_app: Option<PinnedApp>,
 ) -> ButtonClickCallback {
@@ -167,18 +161,11 @@ fn on_app_click(
 	})
 }
 
-fn doc_params(globals: WguiGlobals) -> ParseDocumentParams<'static> {
-	ParseDocumentParams {
-		globals,
-		path: AssetPathRef::BuiltIn("gui/tab/apps.xml"),
-		extra: Default::default(),
-	}
-}
+const DOC_PARAMS: ParseDocumentParams = ParseDocumentParams::builtin("gui/tab/apps.xml");
 
 impl<T> TabApps<T> {
 	pub fn new(frontend: &mut Frontend<T>, parent_id: WidgetID, data: &mut T) -> anyhow::Result<Self> {
-		let globals = frontend.layout.state.globals.clone();
-		let parser_state = wgui::parser::parse_from_assets(&doc_params(globals.clone()), &mut frontend.layout, parent_id)?;
+		let parser_state = wgui::parser::parse_from_assets(&DOC_PARAMS, &mut frontend.layout, parent_id)?;
 
 		let app_list_parent = parser_state.fetch_widget(&frontend.layout.state, "app_list_parent")?;
 		let pinned_apps_parent = parser_state.fetch_widget(&frontend.layout.state, "pinned_apps_parent")?;
@@ -307,14 +294,17 @@ fn get_category_name_score(name: &str) -> u8 {
 	Scores::Unknown as u8
 }
 
-fn get_best_category_name(categories: &[Rc<str>]) -> Option<&Rc<str>> {
+fn get_best_category_name<S>(categories: &[S]) -> Option<&str>
+where
+	S: AsRef<str>,
+{
 	let mut best_score: u8 = 0;
-	let mut best_category: Option<&Rc<str>> = None;
+	let mut best_category: Option<&str> = None;
 
 	for cat in categories {
-		let score = get_category_name_score(cat);
+		let score = get_category_name_score(cat.as_ref());
 		if score > best_score {
-			best_category = Some(cat);
+			best_category = Some(cat.as_ref());
 			best_score = score;
 		}
 	}
@@ -343,11 +333,11 @@ fn mount_entry<T>(
 		let mut params = TemplateParams::new();
 
 		if let Some(tooltip) = tooltip {
-			params.insert_str("tooltip", tooltip);
+			params.insert("tooltip", tooltip);
 		};
 
 		// entry icon
-		params.insert_rc(
+		params.insert(
 			"src_ext",
 			entry
 				.icon_path
@@ -364,7 +354,7 @@ fn mount_entry<T>(
 				""
 			},
 		);
-		params.insert("name", &entry.app_name);
+		params.insert("name", &*entry.app_name);
 
 		let data = parser_state.realize_template(doc_params, "AppEntry", &mut frontend.layout, id_parent, params)?;
 
@@ -394,7 +384,7 @@ impl AppList {
 					params.insert("text", category_name);
 
 					parser_state.realize_template(
-						&doc_params(globals.clone()),
+						&DOC_PARAMS,
 						"CategoryText",
 						&mut frontend.layout,
 						self.list_parent.id,
@@ -402,14 +392,7 @@ impl AppList {
 					)?;
 				}
 
-				let button = mount_entry(
-					frontend,
-					parser_state,
-					&doc_params(globals.clone()),
-					self.list_parent.id,
-					&entry,
-					None,
-				)?;
+				let button = mount_entry(frontend, parser_state, &DOC_PARAMS, self.list_parent.id, &entry, None)?;
 
 				button.on_click(on_app_click(
 					frontend.tasks.clone(),

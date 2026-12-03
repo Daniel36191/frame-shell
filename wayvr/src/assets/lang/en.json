@@ -34,7 +34,6 @@
 			"NONE": "Off",
 			"TITLE": "Hands-free mode"
 		},
-		"KEEP_VISIBLE_WHEN_HIDDEN": "Keep visible when overlays are hidden",
 		"RELOAD_FROM_DISK": "Reload XML from disk",
 		"RESET_POSITION": "Reset position",
 		"TOGGLE_VISIBILITY": "Toggle visibility"
@@ -74,7 +73,7 @@
 		"MOVE_PRESS_AND_DRAG": "Move (press & drag)",
 		"OPACITY": "Opacity",
 		"POS_ANCHORED": "Anchored: Moves together with set. Default.",
-		"POS_FLOATING": "Floating: Moves independently, recenters when shown.",
+		"POS_FLOATING": "Floating: Moves independently, Saves with the anchor.",
 		"POS_HAND_L": "Follow the left hand.",
 		"POS_HAND_R": "Follow the right hand.",
 		"POS_HMD": "Follow the HMD.",
@@ -141,8 +140,6 @@
 		"DEFAULT_TITLE": "Notification",
 		"EMPTY_SET": "Empty set!",
 		"ERROR": "Error",
-		"FAILED_TO_LAUNCH_APP": "Failed to launch",
-		"FAILED_TO_STOP_APP": "Failed to stop",
 		"FIXING_FLOOR_IN_X_SECS": "Fixing floor in {SECONDS} second(s)...",
 		"LAST_EXISTING_SET": "This is the last existing set.",
 		"LETS_ADD_OVERLAYS": "Let's add some overlays from the taskbar!",
@@ -173,7 +170,9 @@
 		"DOWNLOAD_GUIDANCE": "Set up speech-to-text under settings, features!",
 		"INITIAL_TEXT": "Press and hold the mic button to start transcribing...",
 		"INIT_ERROR": "Error while starting Whisper engine",
-		"ENTER_KEY": "Enter key"
+		"ENTER_KEY": "Enter key",
+		"LANGUAGE": "Transcription language",
+		"AUTO": "Auto"
 	},
 	"NOTIFICATION": {
 		"COUD_NOT_CONNECT_TO_VR_RUNTIME": "Could not connect to VR runtime.",

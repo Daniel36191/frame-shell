@@ -16,12 +16,9 @@ use crate::{
     gui::panel::{GuiPanel, overlay_list::OverlayList, set_list::SetList},
     overlays::keyboard::builder::create_keyboard_panel,
     state::AppState,
-    subsystem::{
-        dbus::DbusConnector,
-        hid::{
-            ALT, ALTGR, CTRL, KeyModifier, SHIFT, SUPER, VirtualKey, WheelDelta, XkbKeymap,
-            get_keymap_wl, get_keymap_x11,
-        },
+    subsystem::hid::{
+        ALT, ALTGR, CTRL, KeyModifier, SHIFT, SUPER, VirtualKey, WheelDelta, XkbKeymap,
+        get_keymap_wl, get_keymap_x11,
     },
     windowing::{
         backend::{FrameMeta, OverlayBackend, OverlayEventData, RenderResources, ShouldRender},
@@ -41,7 +38,8 @@ use wgui::{
 };
 use wlx_common::windowing::{OverlayWindowState, Positioning};
 use wlx_common::{
-    config::AltModifier,
+    config::{AltModifier, GeneralConfig},
+    keyboard::KeyboardModel,
     overlays::{BackendAttrib, BackendAttribValue, ToastTopic},
 };
 
@@ -52,14 +50,63 @@ pub const KEYBOARD_NAME: &str = "kbd";
 const AUTO_RELEASE_MODS: [KeyModifier; 5] = [SHIFT, CTRL, ALT, SUPER, ALTGR];
 const SYSTEM_LAYOUT_ALIASES: [&str; 5] = ["mozc", "pinyin", "hangul", "sayura", "unikey"];
 
+fn keymap_layouts(config: &GeneralConfig, layout: &layout::Layout) -> Vec<Arc<str>> {
+    if config.keyboard_layouts.is_empty() {
+        vec![layout.native_layout.as_str().into()]
+    } else {
+        config.keyboard_layouts.clone()
+    }
+}
+
+fn default_keyboard_state(app: &AppState, keymap_switch_layouts: Vec<Arc<str>>) -> KeyboardState {
+    KeyboardState {
+        modifiers: 0,
+        alt_modifier: alt_modifier_to_key(app.session.config.keyboard_middle_click_mode),
+        processes: vec![],
+        overlay_list: OverlayList::default(),
+        set_list: SetList::default(),
+        clock_12h: app.session.config.clock_12h,
+        keymap_switch_layouts,
+        keymap_switch_index: 0,
+        keymap_switch_pending: false,
+    }
+}
+
 pub fn create_keyboard(app: &mut AppState) -> anyhow::Result<OverlayWindowConfig> {
-    let layout = layout::Layout::load_from_disk();
+    let layout = match layout::Layout::load(app.session.config.keyboard_model) {
+        Ok(layout) => layout,
+        Err(e) => {
+            log::error!("{e:?}");
+            Toast::new(
+                ToastTopic::Error,
+                Some(Translation::from_translation_key("SETTINGS")),
+                Translation::from_raw_text(e.to_string()),
+            )
+            .with_timeout(10.)
+            .submit(app);
+
+            layout::Layout::load(KeyboardModel::Iso)?
+        }
+    };
 
     let auto_labels = layout.auto_labels.unwrap_or(true);
 
     let width = layout.row_size * 0.05 * app.session.config.keyboard_scale;
 
-    let mut maybe_keymap = KeyboardBackend::get_initial_keymap(app).ok();
+    let keymap_switch_layouts = keymap_layouts(&app.session.config, &layout);
+
+    let mut maybe_keymap = app
+        .session
+        .config
+        .keyboard_layouts
+        .first()
+        .and_then(|name| XkbKeymap::from_name(name, &layout.model).ok())
+        .or_else(|| KeyboardBackend::get_initial_keymap(app, &layout.model).ok())
+        .or_else(|| {
+            keymap_switch_layouts
+                .first()
+                .and_then(|name| XkbKeymap::from_name(name, &layout.model).ok())
+        });
 
     if let Some(keymap) = maybe_keymap.as_ref() {
         app.hid_provider
@@ -70,17 +117,7 @@ pub fn create_keyboard(app: &mut AppState) -> anyhow::Result<OverlayWindowConfig
         maybe_keymap = None;
     }
 
-    let default_state = KeyboardState {
-        modifiers: 0,
-        alt_modifier: alt_modifier_to_key(app.session.config.keyboard_middle_click_mode),
-        processes: vec![],
-        overlay_list: OverlayList::default(),
-        set_list: SetList::default(),
-        clock_12h: app.session.config.clock_12h,
-        keymap_switch_layouts: app.session.config.keyboard_layouts.clone(),
-        keymap_switch_index: 0,
-        keymap_switch_pending: false,
-    };
+    let default_state = default_keyboard_state(app, keymap_switch_layouts);
 
     let mut backend = KeyboardBackend {
         layout_panels: SlotMap::default(),
@@ -90,7 +127,6 @@ pub fn create_keyboard(app: &mut AppState) -> anyhow::Result<OverlayWindowConfig
         wlx_layout: layout,
         wayland: app.feats.desktop_backend.is_wayland(),
         re_fcitx: Regex::new(r"^keyboard-([^-]+)(?:-([^-]+))?$").unwrap(),
-        re_keymap: Regex::new(r"^([a-zA-Z][a-zA-Z0-9]*)(?:\(([^)]+)\))?$").unwrap(),
     };
 
     backend.active_layout = backend.add_new_keymap(maybe_keymap.as_ref(), app)?;
@@ -138,7 +174,6 @@ struct KeyboardBackend {
     wlx_layout: layout::Layout,
     wayland: bool,
     re_fcitx: Regex,
-    re_keymap: Regex,
 }
 
 impl KeyboardBackend {
@@ -201,7 +236,7 @@ impl KeyboardBackend {
             .state = state_from;
     }
 
-    fn get_effective_keymap(&mut self) -> anyhow::Result<XkbKeymap> {
+    fn get_effective_keymap(&mut self, app: &AppState) -> anyhow::Result<XkbKeymap> {
         fn get_system_keymap(wayland: bool) -> anyhow::Result<XkbKeymap> {
             if wayland {
                 get_keymap_wl()
@@ -210,7 +245,9 @@ impl KeyboardBackend {
             }
         }
 
-        let Ok(fcitx_layout) = DbusConnector::fcitx_keymap()
+        let Ok(fcitx_layout) = app
+            .dbus
+            .fcitx_keymap()
             .context("Could not keymap via fcitx5, falling back to wayland")
             .inspect_err(|e| log::info!("{e:?}"))
         else {
@@ -218,7 +255,8 @@ impl KeyboardBackend {
         };
 
         if let Some(captures) = self.re_fcitx.captures(&fcitx_layout) {
-            XkbKeymap::from_layout_variant(
+            XkbKeymap::from_model_layout_variant(
+                &self.wlx_layout.model,
                 captures.get(1).map_or("", |g| g.as_str()),
                 captures.get(2).map_or("", |g| g.as_str()),
             )
@@ -237,19 +275,13 @@ impl KeyboardBackend {
         keymap_name: &str,
         app: &mut AppState,
     ) -> anyhow::Result<bool> {
-        let Some(captures) = self.re_keymap.captures(keymap_name) else {
-            anyhow::bail!("invalid layout name for keymap switch: {keymap_name}");
-        };
-        let layout = captures.get(1).map_or("", |g| g.as_str());
-        let variant = captures.get(2).map_or("", |g| g.as_str());
-        let keymap = XkbKeymap::from_layout_variant(layout, variant)
-            .context("invalid layout/variant for keymap switch")?;
+        let keymap = XkbKeymap::from_name(keymap_name, &self.wlx_layout.model)?;
         app.hid_provider
             .keymap_changed(app.wvr_server.as_mut(), &keymap);
         self.switch_keymap(&keymap, app)
     }
 
-    fn get_initial_keymap(app: &AppState) -> anyhow::Result<XkbKeymap> {
+    fn get_initial_keymap(app: &AppState, model: &str) -> anyhow::Result<XkbKeymap> {
         fn get_system_keymap(wayland: bool) -> anyhow::Result<XkbKeymap> {
             if wayland {
                 get_keymap_wl()
@@ -258,7 +290,9 @@ impl KeyboardBackend {
             }
         }
 
-        let Ok(fcitx_layout) = DbusConnector::fcitx_keymap()
+        let Ok(fcitx_layout) = app
+            .dbus
+            .fcitx_keymap()
             .context("Could not keymap via fcitx5, falling back to wayland")
             .inspect_err(|e| log::info!("{e:?}"))
         else {
@@ -267,7 +301,8 @@ impl KeyboardBackend {
 
         let re = Regex::new(r"^keyboard-([^-]+)(?:-([^-]+))?$").unwrap();
         if let Some(captures) = re.captures(&fcitx_layout) {
-            XkbKeymap::from_layout_variant(
+            XkbKeymap::from_model_layout_variant(
+                model,
                 captures.get(1).map_or("", |g| g.as_str()),
                 captures.get(2).map_or("", |g| g.as_str()),
             )
@@ -282,7 +317,7 @@ impl KeyboardBackend {
     }
 
     fn auto_switch_keymap(&mut self, app: &mut AppState) -> anyhow::Result<bool> {
-        let keymap = self.get_effective_keymap()?;
+        let keymap = self.get_effective_keymap(app)?;
         app.hid_provider
             .keymap_changed(app.wvr_server.as_mut(), &keymap);
         self.switch_keymap(&keymap, app)
@@ -290,6 +325,66 @@ impl KeyboardBackend {
 
     fn panel(&mut self) -> &mut GuiPanel<KeyboardState> {
         self.layout_panels.get_mut(self.active_layout).unwrap() // want panic
+    }
+
+    fn rebuild_active_panel(&mut self, app: &mut AppState) -> anyhow::Result<()> {
+        let Some(mut shell) = self.layout_panels.remove(self.active_layout) else {
+            return Ok(());
+        };
+        let state = shell.state.take();
+
+        match create_keyboard_panel(app, None, state, &self.wlx_layout) {
+            Ok(panel) => {
+                self.active_layout = self.layout_panels.insert(panel);
+                Ok(())
+            }
+            Err(e) => {
+                let layouts = keymap_layouts(&app.session.config, &self.wlx_layout);
+                shell.state = default_keyboard_state(app, layouts);
+                self.active_layout = self.layout_panels.insert(shell);
+                log::error!("Could not rebuild the keyboard: {e:?}");
+                Err(e)
+            }
+        }
+    }
+
+    fn reload_keymap_switch_layouts(&mut self, app: &mut AppState) -> anyhow::Result<()> {
+        let layouts = keymap_layouts(&app.session.config, &self.wlx_layout);
+        let first = layouts.first().cloned();
+
+        {
+            let state = &mut self.panel().state;
+            state.keymap_switch_layouts = layouts;
+            state.keymap_switch_index = 0;
+            state.keymap_switch_pending = false;
+        }
+
+        self.drop_stale_panels();
+
+        if self.wlx_layout.auto_labels.unwrap_or(true) {
+            if let Some(first) = first
+                && let Err(e) = self.switch_keymap_by_name(&first, app)
+            {
+                log::warn!("Could not switch to layout '{first}': {e:?}");
+            }
+            self.drop_orphan_panels();
+        } else {
+            self.rebuild_active_panel(app)?;
+        }
+
+        self.panel().init(app)
+    }
+
+    fn drop_stale_panels(&mut self) {
+        let active = self.active_layout;
+        self.layout_panels.retain(|key, _| key == active);
+        self.layout_ids.clear();
+    }
+
+    fn drop_orphan_panels(&mut self) {
+        let active = self.active_layout;
+        self.layout_panels.retain(|key, _| key == active);
+        self.layout_ids.retain(|_, key| *key == active);
     }
 }
 
@@ -359,6 +454,9 @@ impl OverlayBackend for KeyboardBackend {
     }
 
     fn notify(&mut self, app: &mut AppState, event_data: OverlayEventData) -> anyhow::Result<()> {
+        if matches!(event_data, OverlayEventData::KeyboardLayoutsChanged) {
+            return self.reload_keymap_switch_layouts(app);
+        }
         self.panel().notify(app, event_data)
     }
 
@@ -426,7 +524,9 @@ impl KeyboardState {
 }
 
 fn play_key_click(app: &mut AppState) {
-    app.audio.play_sample("key_click");
+    if app.session.config.keyboard_sound_enabled {
+        app.audio.play_sample("key_click");
+    }
 }
 
 struct ChildWidget {
