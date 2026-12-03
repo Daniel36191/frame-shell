@@ -204,8 +204,12 @@ class prober
 					U_LOG_I("GPU does not support H.265 Vulkan video encode");
 				return res;
 			}
-			case av1:
-				U_LOG_D("Vulkan video encode for AV1 is not implemented in WiVRn");
+			case av1: {
+				auto res = vk.has_device_ext(VK_KHR_VIDEO_ENCODE_AV1_EXTENSION_NAME) and flags & vk::VideoCodecOperationFlagBitsKHR::eEncodeAv1;
+				if (not res)
+					U_LOG_I("GPU does not support AV1 Vulkan video encode");
+				return res;
+			}
 			case raw:
 				return false;
 		}
@@ -240,6 +244,9 @@ public:
 		{
 			for (auto codec: codecs)
 			{
+				if (codec == video_codec::av1 and config.name.empty())
+					continue;
+
 				if (has_vk(codec))
 					return {encoder_vulkan, codec};
 			}
@@ -267,7 +274,8 @@ public:
 			}
 		}
 #endif
-		U_LOG_W("No suitable hardware accelerated codec found");
+		if (config.name != encoder_x264)
+			U_LOG_W("No suitable hardware accelerated codec found");
 #if WIVRN_USE_X264
 		if (config.name.empty() or config.name == encoder_x264)
 			return {encoder_x264, video_codec::h264};

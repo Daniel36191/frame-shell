@@ -18,7 +18,6 @@
  */
 
 #include "application.h"
-#include "battery.h"
 #include "stream.h"
 #include "utils/overloaded.h"
 #include "wivrn_packets.h"
@@ -26,6 +25,7 @@
 #include "xr/face_tracker.h"
 #include "xr/fb_body_tracker.h"
 #include "xr/to_string.h"
+#include <glm/gtc/quaternion.hpp>
 #include <magic_enum.hpp>
 #include <magic_enum_containers.hpp>
 #include <ranges>
@@ -58,6 +58,37 @@ from_headset::tracking::pose locate_space(device_id device, XrSpace space, XrSpa
 		};
 	spdlog::warn("xrLocateSpace failed for {}: {}", magic_enum::enum_name(device), xr::to_string(res));
 	return {.device = device};
+}
+
+from_headset::tracking::pose make_eye_gaze_view_relative(
+        const from_headset::tracking::pose & gaze_pose,
+        const from_headset::tracking::pose & view_pose)
+{
+	glm::quat gaze_quat(
+	        gaze_pose.pose.orientation.w,
+	        gaze_pose.pose.orientation.x,
+	        gaze_pose.pose.orientation.y,
+	        gaze_pose.pose.orientation.z);
+	const glm::quat view_quat(
+	        view_pose.pose.orientation.w,
+	        view_pose.pose.orientation.x,
+	        view_pose.pose.orientation.y,
+	        view_pose.pose.orientation.z);
+	gaze_quat = glm::conjugate(view_quat) * gaze_quat;
+
+	using flags = from_headset::pose_flags;
+	return {
+	        .pose = {
+	                .orientation = {
+	                        .x = gaze_quat.x,
+	                        .y = gaze_quat.y,
+	                        .z = gaze_quat.z,
+	                        .w = gaze_quat.w,
+	                },
+	        },
+	        .device = gaze_pose.device,
+	        .flags = uint8_t(gaze_pose.flags & view_pose.flags & ~(flags::linear_velocity_valid | flags::angular_velocity_valid)),
+	};
 }
 
 class locate_spaces_functor
@@ -247,12 +278,10 @@ void scenes::stream::tracking()
 	application::instance().setup_jni();
 #endif
 
-	XrTime next_battery_check = 0;
-	const XrDuration battery_check_interval = 30'000'000'000; // 30s
-
 	magic_enum::containers::array<device_id, XrSpace> spaces{};
 
 	const auto & config = application::get_config();
+	const bool eye_gaze_enabled = config.check_feature(feature::eye_gaze);
 
 	{
 		std::vector ids{
@@ -270,7 +299,7 @@ void scenes::stream::tracking()
 			ids.insert(ids.end(), {device_id::LEFT_PINCH_POSE, device_id::LEFT_POKE, device_id::RIGHT_PINCH_POSE, device_id::RIGHT_POKE});
 		}
 
-		if (config.check_feature(feature::eye_gaze))
+		if (eye_gaze_enabled)
 			ids.emplace_back(device_id::EYE_GAZE);
 
 		for (auto id: ids)
@@ -294,6 +323,17 @@ void scenes::stream::tracking()
 	};
 	float applied_height_offset = config.get_height_offset();
 	xr::space height_offset_space = make_height_offset_space(applied_height_offset);
+	XrSpace world_space = application::space(xr::spaces::world);
+	auto locate_eye_gaze = [&](XrTime time) {
+		// Eye gaze uses view pose as the origin.
+		if (application::get_hmd_traits().view_locate)
+			return locate_space(device_id::EYE_GAZE, spaces[device_id::EYE_GAZE], view_space, time);
+
+		// Pico headsets fail to locate gaze relative to view.
+		return make_eye_gaze_view_relative(
+		        locate_space(device_id::EYE_GAZE, spaces[device_id::EYE_GAZE], world_space, time),
+		        locate_space(device_id::EYE_GAZE, view_space, world_space, time));
+	};
 
 	from_headset::tracking tracking;
 	std::vector<from_headset::hand_tracking> hands;
@@ -356,10 +396,14 @@ void scenes::stream::tracking()
 
 					if (hand_tracking)
 					{
+						std::array data_sources = {
+						        XR_HAND_TRACKING_DATA_SOURCE_UNOBSTRUCTED_EXT,
+						        XR_HAND_TRACKING_DATA_SOURCE_CONTROLLER_EXT,
+						};
 						if (std::ranges::contains(pattern, device_id::LEFT_HAND, &to_headset::tracking_control::sample::device))
 						{
 							if (not left_hand)
-								left_hand = session.create_hand_tracker(XR_HAND_LEFT_EXT);
+								left_hand = session.create_hand_tracker(XR_HAND_LEFT_EXT, data_sources);
 						}
 						else
 							left_hand.reset();
@@ -367,7 +411,7 @@ void scenes::stream::tracking()
 						if (std::ranges::contains(pattern, device_id::RIGHT_HAND, &to_headset::tracking_control::sample::device))
 						{
 							if (not right_hand)
-								right_hand = session.create_hand_tracker(XR_HAND_RIGHT_EXT);
+								right_hand = session.create_hand_tracker(XR_HAND_RIGHT_EXT, data_sources);
 						}
 						else
 							right_hand.reset();
@@ -426,11 +470,19 @@ void scenes::stream::tracking()
 				if (auto htc = std::get_if<xr::htc_body_tracker>(&body_tracker))
 					htc->update_active();
 
+			const bool emulating_gamepad = using_frame_gamepad();
 			tracking.interaction_profiles = {
 			        interaction_profiles[0].load(),
 			        interaction_profiles[1].load(),
 			        interaction_profiles[2].load(),
 			};
+			if (emulating_gamepad)
+			{
+				// The server must see only a gamepad, no VR controllers
+				tracking.interaction_profiles[0] = interaction_profile::none;
+				tracking.interaction_profiles[1] = interaction_profile::none;
+				tracking.interaction_profiles[2] = interaction_profile::microsoft_xbox_controller;
+			}
 
 			tracking.production_timestamp = t0;
 			tracking.timestamp = t0 + pattern[pattern_position].prediction_ns;
@@ -464,6 +516,7 @@ void scenes::stream::tracking()
 								j.pose = i.pose;
 								j.fov = i.fov;
 							}
+
 							locate_spaces.add_space(item.device, view_space, tracking.timestamp, tracking.device_poses);
 							break;
 						case wivrn::device_id::LEFT_GRIP:
@@ -476,36 +529,12 @@ void scenes::stream::tracking()
 						case wivrn::device_id::LEFT_POKE:
 						case wivrn::device_id::RIGHT_PINCH_POSE:
 						case wivrn::device_id::RIGHT_POKE:
-							locate_spaces.add_space(item.device, spaces[item.device], tracking.timestamp, tracking.device_poses);
+							if (not emulating_gamepad)
+								locate_spaces.add_space(item.device, spaces[item.device], tracking.timestamp, tracking.device_poses);
 							break;
 						case wivrn::device_id::EYE_GAZE:
-							// Eye gaze uses view pose as the origin
-							if (application::get_hmd_traits().view_locate)
-								tracking.device_poses.push_back(locate_space(item.device, spaces[item.device], spaces[wivrn::device_id::HEAD], tracking.timestamp));
-							else
-							{
-								// Pico headsets fail to locate gaze relative to view
-								auto gaze = locate_space(item.device, spaces[item.device], height_offset_space, tracking.timestamp);
-								auto view_pose = locate_space(item.device, view_space, height_offset_space, tracking.timestamp);
-								glm::quat gaze_quat(gaze.pose.orientation.w, gaze.pose.orientation.x, gaze.pose.orientation.y, gaze.pose.orientation.z);
-								glm::quat view_quat(view_pose.pose.orientation.w, view_pose.pose.orientation.x, view_pose.pose.orientation.y, view_pose.pose.orientation.z);
-								gaze_quat = glm::conjugate(view_quat) * gaze_quat;
-								using flags = from_headset::pose_flags;
-								tracking.device_poses.push_back(
-								        from_headset::tracking::pose{
-								                // Zero position and velocities
-								                .pose = {
-								                        .orientation = {
-								                                .x = gaze_quat.x,
-								                                .y = gaze_quat.y,
-								                                .z = gaze_quat.z,
-								                                .w = gaze_quat.w,
-								                        },
-								                },
-								                .device = item.device,
-								                .flags = uint8_t(gaze.flags & view_pose.flags & ~(flags::linear_velocity_valid | flags::angular_velocity_valid)),
-								        });
-							}
+							if (eye_gaze_enabled)
+								tracking.device_poses.push_back(locate_eye_gaze(tracking.timestamp));
 							break;
 						case wivrn::device_id::FACE:
 							std::visit(utils::overloaded{
@@ -518,19 +547,19 @@ void scenes::stream::tracking()
 							break;
 						case wivrn::device_id::LEFT_HAND:
 							if (left_hand)
-								hands.emplace_back(locate_hands(
-								        *left_hand,
-								        height_offset_space,
-								        t0,
-								        at_time));
+							{
+								auto hand = locate_hands(*left_hand, height_offset_space, t0, at_time);
+								if (not emulating_gamepad or hand.hand != from_headset::hand_tracking::hand_id::left_controller)
+									hands.emplace_back(std::move(hand));
+							}
 							break;
 						case wivrn::device_id::RIGHT_HAND:
 							if (right_hand)
-								hands.emplace_back(locate_hands(
-								        *right_hand,
-								        height_offset_space,
-								        t0,
-								        at_time));
+							{
+								auto hand = locate_hands(*right_hand, height_offset_space, t0, at_time);
+								if (not emulating_gamepad or hand.hand != from_headset::hand_tracking::hand_id::right_controller)
+									hands.emplace_back(std::move(hand));
+							}
 							break;
 						case wivrn::device_id::BODY:
 							std::visit(utils::overloaded{
@@ -555,19 +584,6 @@ void scenes::stream::tracking()
 				if (e.code().category() != xr::error_category() or
 				    e.code().value() != XR_ERROR_TIME_INVALID)
 					throw;
-			}
-
-			// FIXME: switch to event based
-			if (next_battery_check < now)
-			{
-				auto status = get_battery_status();
-				network_session->send_stream(from_headset::battery{
-				        .charge = status.charge.value_or(-1),
-				        .present = status.charge.has_value(),
-				        .charging = status.charging,
-				});
-
-				next_battery_check = now + battery_check_interval;
 			}
 
 			if (auto fb = std::get_if<xr::fb_body_tracker>(&body_tracker); fb and fb->should_send_skeleton())
@@ -613,7 +629,7 @@ void scenes::stream::tracking()
 			network_session->send_stream(std::span(packets.data(), packet_count));
 
 			XrTime old = scheduled_derived_pose;
-			if (old and now > old)
+			if (old and now > old and not emulating_gamepad)
 			{
 				send_derived_pose();
 				scheduled_derived_pose.compare_exchange_strong(old, 0);
