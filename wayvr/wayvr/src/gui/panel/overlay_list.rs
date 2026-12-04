@@ -19,6 +19,8 @@ use crate::{state::AppState, windowing::backend::OverlayMeta};
 pub struct OverlayList {
     overlay_buttons: SecondaryMap<OverlayID, Rc<ComponentButton>>,
     last_metas: Rc<[OverlayMeta]>,
+    /// The overlays shown now, the only source of the buttons' active state
+    visible: Rc<[OverlayID]>,
 }
 
 impl OverlayList {
@@ -169,8 +171,6 @@ impl OverlayList {
                             continue;
                         };
 
-                        overlay_button
-                            .set_sticky_state_immediate(&mut layout.common(), meta.visible);
                         me.overlay_buttons.insert(meta.id, overlay_button);
                         continue;
                     }
@@ -186,7 +186,6 @@ impl OverlayList {
                 parser_state.instantiate_template(doc_params, template, layout, root, params)?;
                 let overlay_button =
                     parser_state.fetch_component_as::<ComponentButton>(&format!("overlay_{i}"))?;
-                overlay_button.set_sticky_state_immediate(&mut layout.common(), meta.visible);
                 me.overlay_buttons.insert(meta.id, overlay_button);
             }
 
@@ -201,6 +200,7 @@ impl OverlayList {
         match event_data {
             OverlayEventData::OverlaysChanged(metas) => {
                 self.last_metas = metas.clone();
+                self.visible = metas.iter().filter(|m| m.visible).map(|m| m.id).collect();
                 rebuild_buttons(app, self, layout, parser_state, doc_params)?;
                 elements_changed = true;
             }
@@ -213,19 +213,13 @@ impl OverlayList {
                 elements_changed = true;
             }
             OverlayEventData::VisibleOverlaysChanged(overlays) => {
-                let mut overlay_buttons = self.overlay_buttons.clone();
-
-                for visible in overlays.as_ref() {
-                    if let Some(btn) = overlay_buttons.remove(*visible) {
-                        btn.set_sticky_state_immediate(&mut layout.common(), true);
-                    }
-                }
-
-                for btn in overlay_buttons.values() {
-                    btn.set_sticky_state_immediate(&mut layout.common(), false);
-                }
+                self.visible = overlays.clone();
             }
-            _ => {}
+            _ => return Ok(false),
+        }
+
+        for (id, btn) in &self.overlay_buttons {
+            btn.set_sticky_state_immediate(&mut layout.common(), self.visible.contains(&id));
         }
 
         Ok(elements_changed)
@@ -506,7 +500,6 @@ fn rebuild_groups(
             parser_state.instantiate_template(doc_params, "Screen", layout, group, params)?;
             let button =
                 parser_state.fetch_component_as::<ComponentButton>(&format!("overlay_{i}"))?;
-            button.set_sticky_state_immediate(&mut layout.common(), meta.visible);
             me.overlay_buttons.insert(meta.id, button);
         }
 
