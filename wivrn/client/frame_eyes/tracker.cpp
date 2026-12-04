@@ -18,6 +18,7 @@
 #include "model/postprocess/eye_post.h"
 
 #include <algorithm>
+#include <atomic>
 #include <cmath>
 #include <cstring>
 #include <spdlog/fmt/fmt.h>
@@ -149,10 +150,14 @@ struct frame_eyes::tracker::impl
 	{
 		const uint8_t * src = client.slot_ptr(layout, right, idx);
 		const crop & c = right ? crop_r : crop_l;
-		if (src)
-			for (uint32_t y = 0; y < c.h; y++)
-				memcpy(dst.data() + size_t(y) * c.w, src + size_t(c.y + y) * layout.width + c.x, c.w);
-		return src != nullptr;
+		if (not src)
+			return false;
+		for (uint32_t y = 0; y < c.h; y++)
+			memcpy(dst.data() + size_t(y) * c.w, src + size_t(c.y + y) * layout.width + c.x, c.w);
+		// Unlocked copy (as Babble Frame Runtime after 1.4): torn if the service finished another frame meanwhile
+		std::atomic_thread_fence(std::memory_order_acquire);
+		const auto after = client.read_indices(layout);
+		return (right ? after.r : after.l) == idx;
 	}
 
 	bool run_kit()
@@ -273,7 +278,7 @@ void frame_eyes::tracker::run()
 				continue;
 			}
 			// Read only: Babble's start sequence and slot releases write the lock words Valve's own eye tracker
-			// uses, which then times out waiting for images. The newest of 8 slots is copied long before it's reused.
+			// uses, which then times out waiting for images. Copies are unlocked, and dropped if torn (copy_view).
 			d->layout = *layout;
 			d->pairer.reset();
 			d->start_session();

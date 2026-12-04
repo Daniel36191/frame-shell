@@ -6,6 +6,7 @@ The eye-camera client and eye model path from
 
 Changes from upstream:
 
+- `model/postprocess/eye_post.*` are from V1.3 (`20d3841`), for its eye close calibration fix.
 - `core/log.h` and `core/clock.h` are small stand-ins (spdlog, `CLOCK_MONOTONIC`).
 - `model/postprocess/one_euro.*`: `one_euro_params()` (JSON options) removed.
 
